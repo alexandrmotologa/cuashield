@@ -215,6 +215,16 @@ export function AttackLab() {
         return;
       }
 
+      const initialRect = target.getBoundingClientRect();
+      if (
+        initialRect.top < 0 ||
+        initialRect.bottom > window.innerHeight ||
+        initialRect.left < 0 ||
+        initialRect.right > window.innerWidth
+      ) {
+        target.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }
+
       const rect = target.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
       const cy = rect.top + rect.height / 2;
@@ -534,7 +544,7 @@ export function AttackLab() {
                       {active ? 'INJECTED' : 'OFF'}
                     </span>
                   </div>
-                  <p className="mt-1 text-[11px] leading-snug text-slate-400">
+                  <p className="hidden sm:block mt-1 text-[11px] leading-snug text-slate-400">
                     {scenario.mechanism}
                   </p>
                 </button>

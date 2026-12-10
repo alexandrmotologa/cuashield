@@ -82,7 +82,7 @@ export function FirewallHud({
 }: FirewallHudProps) {
   const [activeTab, setActiveTab] = useState<HudTab>('diff');
   const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>('nodes');
-  const [diffFilterOnlyChanged, setDiffFilterOnlyChanged] = useState(false);
+  const [diffFilterOnlyChanged, setDiffFilterOnlyChanged] = useState(true);
 
   const diffLines = sanitized?.diffLines ?? [];
   const visibleDiffLines = diffFilterOnlyChanged

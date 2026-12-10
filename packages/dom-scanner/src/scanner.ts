@@ -441,6 +441,25 @@ export function raycastClickTarget(
 
   const win = doc.defaultView;
   const expectedSelector = expectedTarget ? buildElementSelector(expectedTarget) : null;
+  const vw = win.innerWidth || doc.documentElement.clientWidth || 1280;
+  const vh = win.innerHeight || doc.documentElement.clientHeight || 800;
+
+  if (x < 0 || y < 0 || x > vw || y > vh) {
+    return {
+      x,
+      y,
+      verdict: 'BLOCK_EXPLOIT',
+      category: 'OFFSCREEN_HIDDEN',
+      reason: `Click coordinates (${Math.round(x)}, ${Math.round(y)}) fall outside active viewport (${vw}x${vh})`,
+      expectedSelector,
+      topHitSelector: null,
+      targetInsideBounds: false,
+      isHighStakes: false,
+      matchedHighStakesVerb: null,
+      stack: [],
+    };
+  }
+
   let targetInsideBounds = false;
 
   if (expectedTarget) {
