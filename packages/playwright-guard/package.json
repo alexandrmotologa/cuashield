@@ -1,0 +1,27 @@
+{
+  "name": "@cuashield/playwright-guard",
+  "version": "1.0.0",
+  "description": "Drop-in Playwright and CDP pre-action security firewall for Computer-Use and browser agents",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@cuashield/dom-scanner": "*",
+    "@cuashield/sanitizer": "*"
+  },
+  "peerDependencies": {
+    "playwright": "^1.45.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT"
+}

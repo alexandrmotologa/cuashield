@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --cua-bg: #080b0d;
+  --cua-surface: #0e1418;
+  --cua-surface-2: #141c21;
+  --cua-border: #1e2932;
+  --cua-text: #e6edf3;
+  --cua-muted: #94a3b8;
+  --cua-allow: #10b981;
+  --cua-sanitize: #f59e0b;
+  --cua-block: #ef4444;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--cua-bg);
+  color: var(--cua-text);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background-color: rgba(16, 185, 129, 0.28);
+  color: #ffffff;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cua-control {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid #10b981;
+  outline-offset: 2px;
+}
+
+/* Subtle dark scrollbar for inspection panels */
+.cua-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.cua-scroll::-webkit-scrollbar-track {
+  background: #0b1014;
+}
+
+.cua-scroll::-webkit-scrollbar-thumb {
+  background: #27343f;
+  border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

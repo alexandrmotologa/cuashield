@@ -1,0 +1,28 @@
+{
+  "name": "cuashield",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pre-action multimodal DOM, contrast, ARIA, and spatial raycasting firewall for Computer-Use and browser agents",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run build --workspace=@cuashield/dom-scanner && npm run build --workspace=@cuashield/sanitizer && npm run build --workspace=@cuashield/playwright-guard && npm run build --workspace=cuashield",
+    "build:web": "npm run build --workspace=@cuashield/web",
+    "build": "npm run build:packages && npm run build:web",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "dev": "npm run dev --workspace=@cuashield/web"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

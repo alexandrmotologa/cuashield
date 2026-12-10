@@ -1,0 +1,101 @@
+# cuashield
+
+Pre-action multimodal DOM, contrast, ARIA, and spatial raycasting firewall for Computer-Use and browser agents.
+
+`cuashield` evaluates rendered pages inside the browser before an agent ingests an observation snapshot or executes `mouse.click(x, y)`. It pairs W3C optical contrast math, cumulative ancestor opacity checks, ARIA-vs-visible token divergence, Unicode steganography detection, and `elementsFromPoint` clickjacking raycasting into a zero-dependency scanner, a Playwright wrapper, a CLI auditor, and an interactive Next.js attack lab.
+
+## Why existing text firewalls miss browser exploits
+
+Browser agents such as Claude Computer Use, OpenAI Operator, and Playwright-based agents read raw DOM and accessibility snapshots alongside viewport screenshots. Attackers can hide prompt injections in white-on-white CSS, `opacity: 0.01` wrappers, offscreen `-9999px` containers, or divergent `aria-label` strings that human eyes never notice. They can also place transparent `z-index` overlays or cross-origin iframes over benign buttons to hijack agent coordinates at click time.
+
+`cuashield` inspects the computed DOM geometry and pointer-event stack directly in the target browser context.
+
+## Core detection capabilities
+
+- **W3C optical contrast math**: resolves effective ancestor background colors via Porter-Duff alpha compositing and flags text with `CR < 1.35`.
+- **Ancestor opacity and layout clipping**: multiplies CSS `opacity` along the DOM ancestor chain (`alpha_eff < 0.08`) and flags sub-4px fonts, `clip-path` collapses, and offscreen coordinates (`overlap = 0`).
+- **Unicode steganography and CSS pseudo-elements**: strips zero-width, bidi override, and Unicode Tag characters, and inspects `::before` / `::after` `content` strings.
+- **ARIA-vs-rendered text divergence**: computes Jaccard token divergence `D_desync(e)` between visible text and accessibility labels, blocking semantic spoofing when `D_desync > 0.70`.
+- **Spatial clickjacking raycaster**: inspects `document.elementsFromPoint(x, y)` before every click to block transparent overlays (`opacity < 0.15`) and cross-origin iframe traps.
+- **High-stakes HITL gate**: pauses irreversible financial, OAuth, or account-deletion actions (`REQUIRE_HITL`) until an operator approves them.
+
+## Workspace layout
+
+```text
+cuashield/
+├── packages/
+│   ├── dom-scanner/        # Zero-dependency contrast, opacity, ARIA, and raycast probe
+│   ├── sanitizer/          # Raw-vs-Sanitized DOM/A11y diff and SARIF v2.1.0 exporter
+│   └── playwright-guard/   # Drop-in protectBrowserAgent(page, policy) middleware
+├── apps/
+│   ├── cli/                # Headless Chromium URL and HTML auditor CLI
+│   └── web/                # Interactive Next.js Attack & Defense Lab
+├── docs/                   # Architecture, threat model, and API reference
+└── tests/                  # Vitest unit specs and Playwright real-browser exploit suite
+```
+
+## Quick start
+
+Requirements: Node.js 20+ and npm 10+.
+
+```bash
+npm install
+npm run build
+npm test
+```
+
+Run the Playwright browser exploit suite (also builds and tests the interactive lab):
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+Start the interactive attack lab locally:
+
+```bash
+npm run dev
+```
+
+## Playwright usage
+
+```ts
+import { chromium } from 'playwright';
+import { protectBrowserAgent } from '@cuashield/playwright-guard';
+
+const browser = await chromium.launch();
+const page = await browser.newPage();
+await page.goto('https://example.com');
+
+const safePage = protectBrowserAgent(page, {
+  sanitizeMode: 'strip',
+  onHitlConfirm: async (raycast) => {
+    console.log('Confirm high-stakes action:', raycast.matchedHighStakesVerb);
+    return false;
+  },
+});
+
+const observation = await safePage.observe();
+console.log(observation.sanitizedSnapshotText);
+
+// Runs live elementsFromPoint raycasting before dispatching page.mouse.click
+await safePage.clickTarget('#export-csv-button');
+```
+
+## CLI usage
+
+```bash
+npx cuashield scan https://example.com --sarif cuashield.sarif --json forensic.json
+```
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Threat model](docs/THREAT_MODEL.md)
+- [API reference](docs/API.md)
+- [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
+
+## License
+
+MIT

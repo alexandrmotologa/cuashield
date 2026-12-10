@@ -1,0 +1,17 @@
+node_modules/
+.next/
+dist/
+build/
+coverage/
+.turbo/
+.vercel/
+*.tsbuildinfo
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local
+.env.*.local
+playwright-report/
+test-results/
+sarif-reports/

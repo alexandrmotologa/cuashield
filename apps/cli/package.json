@@ -1,0 +1,21 @@
+{
+  "name": "cuashield",
+  "version": "1.0.0",
+  "description": "CLI scanner for auditing web pages against multimodal Computer-Use Agent prompt injections and clickjacking",
+  "type": "module",
+  "bin": {
+    "cuashield": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "dependencies": {
+    "@cuashield/dom-scanner": "*",
+    "@cuashield/playwright-guard": "*",
+    "@cuashield/sanitizer": "*",
+    "playwright": "^1.52.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT"
+}

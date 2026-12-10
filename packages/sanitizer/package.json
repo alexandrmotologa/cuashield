@@ -1,0 +1,23 @@
+{
+  "name": "@cuashield/sanitizer",
+  "version": "1.0.0",
+  "description": "DOM and Accessibility tree sanitizer, Raw-vs-Sanitized observation differ, and SARIF 2.1.0 reporter for cuashield",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@cuashield/dom-scanner": "*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT"
+}

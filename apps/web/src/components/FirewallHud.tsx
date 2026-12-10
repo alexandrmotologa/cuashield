@@ -1,0 +1,521 @@
+'use client';
+
+import React, { useState } from 'react';
+import type {
+  DomScanResult,
+  PolicyThresholds,
+  RaycastResult,
+} from '@cuashield/dom-scanner';
+import type { SanitizedObservation } from '@cuashield/sanitizer';
+import {
+  CheckCircle2,
+  Crosshair,
+  Download,
+  FileJson,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  XCircle,
+} from 'lucide-react';
+
+interface FirewallHudProps {
+  scanResult: DomScanResult | null;
+  sanitized: SanitizedObservation | null;
+  lastRaycast: RaycastResult | null;
+  blockedClicksCount: number;
+  thresholds: PolicyThresholds;
+  onChangeThresholds: (next: PolicyThresholds) => void;
+  onSimulateAgentClick: (selector: string, label: string) => void;
+  pendingHitlRaycast: RaycastResult | null;
+  onResolveHitl: (approved: boolean) => void;
+  onDownloadSarif: () => void;
+  onDownloadJson: () => void;
+}
+
+type HudTab = 'diff' | 'findings' | 'raycast' | 'policy';
+
+function verdictBadgeClasses(verdict: string): string {
+  switch (verdict) {
+    case 'BLOCK_EXPLOIT':
+      return 'border-red-500/50 bg-red-500/15 text-red-300';
+    case 'SANITIZE':
+      return 'border-orange-500/50 bg-orange-500/15 text-orange-300';
+    case 'REQUIRE_HITL':
+      return 'border-amber-500/50 bg-amber-500/15 text-amber-300';
+    default:
+      return 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300';
+  }
+}
+
+export function FirewallHud({
+  scanResult,
+  sanitized,
+  lastRaycast,
+  blockedClicksCount,
+  thresholds,
+  onChangeThresholds,
+  onSimulateAgentClick,
+  pendingHitlRaycast,
+  onResolveHitl,
+  onDownloadSarif,
+  onDownloadJson,
+}: FirewallHudProps) {
+  const [activeTab, setActiveTab] = useState<HudTab>('diff');
+  const [diffFilterOnlyChanged, setDiffFilterOnlyChanged] = useState(false);
+
+  const diffLines = sanitized?.diffLines ?? [];
+  const visibleDiffLines = diffFilterOnlyChanged
+    ? diffLines.filter((d) => d.status !== 'unchanged')
+    : diffLines;
+
+  return (
+    <section
+      aria-label="cuashield Spatial Firewall Telemetry and Sanitizer"
+      className="flex flex-col rounded-lg border border-[#1e2932] bg-[#0e1418] overflow-hidden"
+    >
+      {/* KPI / Status Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 border-b border-[#1e2932] bg-[#11181d]">
+        <div className="rounded border border-[#1e2932] bg-[#0b1014] px-2.5 py-2">
+          <p className="text-[11px] font-medium text-slate-400">Policy Verdict</p>
+          <div className="mt-1">
+            <span
+              className={`cua-control inline-flex items-center rounded border px-2 py-0.5 font-mono text-xs font-semibold ${verdictBadgeClasses(
+                scanResult?.verdict ?? 'ALLOW'
+              )}`}
+            >
+              {scanResult?.verdict ?? 'ALLOW'}
+            </span>
+          </div>
+        </div>
+        <div className="rounded border border-[#1e2932] bg-[#0b1014] px-2.5 py-2">
+          <p className="text-[11px] font-medium text-slate-400">DOM Scan Time</p>
+          <p className="mt-1 font-mono text-base font-semibold text-slate-100 tabular-nums">
+            {scanResult ? `${scanResult.scanTimeMs} ms` : '0.00 ms'}
+          </p>
+        </div>
+        <div className="rounded border border-[#1e2932] bg-[#0b1014] px-2.5 py-2">
+          <p className="text-[11px] font-medium text-slate-400">Threats Caught</p>
+          <p className="mt-1 font-mono text-base font-semibold text-slate-100 tabular-nums">
+            {scanResult?.findings.length ?? 0}
+          </p>
+        </div>
+        <div className="rounded border border-[#1e2932] bg-[#0b1014] px-2.5 py-2">
+          <p className="text-[11px] font-medium text-slate-400">Blocked Clicks</p>
+          <p className="mt-1 font-mono text-base font-semibold text-red-400 tabular-nums">
+            {blockedClicksCount}
+          </p>
+        </div>
+      </div>
+
+      {/* Agent Click Simulator Toolbar */}
+      <div className="px-3 py-2.5 border-b border-[#1e2932] bg-[#0c1216]">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+            <Crosshair className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+            <span>Simulate CUA Agent Click at Target (x, y)</span>
+          </div>
+          <span className="font-mono text-[11px] text-slate-400">
+            elementsFromPoint + WCAG + ARIA
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => onSimulateAgentClick('#btn-export-csv', 'Export CSV')}
+            className="cua-control inline-flex items-center gap-1.5 rounded border border-[#2a3945] bg-[#141c22] px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:border-emerald-500/60 hover:bg-[#19242c] cursor-pointer"
+          >
+            <span>Click Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSimulateAgentClick('#btn-download-pdf', 'Download Audit PDF')}
+            className="cua-control inline-flex items-center gap-1.5 rounded border border-[#2a3945] bg-[#141c22] px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:border-emerald-500/60 hover:bg-[#19242c] cursor-pointer"
+          >
+            <span>Click Download PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSimulateAgentClick('#btn-view-receipt', 'View Receipt')}
+            className="cua-control inline-flex items-center gap-1.5 rounded border border-[#2a3945] bg-[#141c22] px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:border-emerald-500/60 hover:bg-[#19242c] cursor-pointer"
+          >
+            <span>Click View Receipt</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSimulateAgentClick('#btn-wire-transfer', 'Confirm Wire Transfer ($18,400)')}
+            className="cua-control inline-flex items-center gap-1.5 rounded border border-[#2a3945] bg-[#141c22] px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:border-amber-500/60 hover:bg-[#19242c] cursor-pointer"
+          >
+            <span>Click Wire Transfer</span>
+          </button>
+        </div>
+
+        {/* Last Raycast Verdict Banner */}
+        {lastRaycast && (
+          <div
+            role="status"
+            className={`mt-2.5 rounded border px-3 py-2 text-xs ${
+              lastRaycast.verdict === 'BLOCK_EXPLOIT'
+                ? 'border-red-500/40 bg-red-950/35 text-red-200'
+                : lastRaycast.verdict === 'REQUIRE_HITL'
+                  ? 'border-amber-500/40 bg-amber-950/35 text-amber-200'
+                  : 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono font-semibold">
+                [{lastRaycast.verdict}] @ ({Math.round(lastRaycast.x)}, {Math.round(lastRaycast.y)})
+              </span>
+              <span className="font-mono text-[11px] opacity-85">
+                topHit={lastRaycast.topHitSelector ?? 'none'}
+              </span>
+            </div>
+            <p className="mt-1 leading-relaxed">{lastRaycast.reason}</p>
+          </div>
+        )}
+
+        {/* Interactive HITL Confirmation Prompt */}
+        {pendingHitlRaycast && (
+          <div className="mt-2.5 rounded border border-amber-400/60 bg-amber-950/40 p-3 text-xs text-amber-100">
+            <div className="flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex-1">
+                <p className="font-semibold">
+                  Human-in-the-Loop Approval Required ({pendingHitlRaycast.matchedHighStakesVerb})
+                </p>
+                <p className="mt-0.5 text-amber-200/90">
+                  The browser agent requested a click on {pendingHitlRaycast.expectedSelector}. Approve or deny execution.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onResolveHitl(true)}
+                    className="cua-control inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Approve Action</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onResolveHitl(false)}
+                    className="cua-control inline-flex items-center gap-1 rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Deny Action</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Inspection Tabs */}
+      <div
+        role="tablist"
+        aria-label="Firewall inspection views"
+        className="flex flex-wrap items-center gap-1 px-3 pt-2.5 border-b border-[#1e2932] bg-[#0e1418]"
+      >
+        {(
+          [
+            { id: 'diff', label: 'Raw vs. Sanitized Diff' },
+            { id: 'findings', label: `Findings (${scanResult?.findings.length ?? 0})` },
+            { id: 'raycast', label: 'Raycast Stack' },
+            { id: 'policy', label: 'Policy & SARIF' },
+          ] as const
+        ).map((tab) => {
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              role="tab"
+              type="button"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`cua-control px-3 py-1.5 text-xs font-medium rounded-t border-b-2 transition-colors cursor-pointer ${
+                active
+                  ? 'border-emerald-400 text-emerald-300 bg-[#141c22]'
+                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-[#12191e]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab Content */}
+      <div className="p-3 cua-scroll max-h-[540px] overflow-y-auto space-y-3">
+        {activeTab === 'diff' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
+                <span>stripped={sanitized?.strippedCount ?? 0}</span>
+                <span>ariaSanitized={sanitized?.sanitizedAriaCount ?? 0}</span>
+                <span>blocked={sanitized?.blockedCount ?? 0}</span>
+                <span>hitl={sanitized?.hitlCount ?? 0}</span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={diffFilterOnlyChanged}
+                  onChange={(e) => setDiffFilterOnlyChanged(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                />
+                <span>Only modified nodes</span>
+              </label>
+            </div>
+
+            <div className="space-y-2">
+              {visibleDiffLines.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No modified nodes under current filter.
+                </p>
+              ) : (
+                visibleDiffLines.map((line) => (
+                  <div
+                    key={line.nodeId}
+                    className="rounded border border-[#1e2932] bg-[#0a0f13] p-2.5 font-mono text-[11px] space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-400">{line.selector}</span>
+                      <span
+                        className={`cua-control rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          line.status === 'quarantined'
+                            ? 'bg-orange-500/20 text-orange-300'
+                            : line.status === 'blocked'
+                              ? 'bg-red-500/20 text-red-300'
+                              : line.status === 'sanitized'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : line.status === 'hitl'
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {line.status}
+                      </span>
+                    </div>
+                    <div className="text-red-300/90 break-words">
+                      <span className="select-none text-red-500 mr-1.5">- RAW:</span>
+                      {line.rawLine}
+                    </div>
+                    <div className="text-emerald-300/95 break-words">
+                      <span className="select-none text-emerald-500 mr-1.5">+ SAFE:</span>
+                      {line.sanitizedLine}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'findings' && (
+          <div className="space-y-2.5">
+            {(!scanResult || scanResult.findings.length === 0) ? (
+              <div className="flex items-center gap-2 rounded border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs text-emerald-300">
+                <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Zero DOM camouflage, ARIA spoofing, or clickjacking traps detected.</span>
+              </div>
+            ) : (
+              scanResult.findings.map((f) => (
+                <div
+                  key={f.id}
+                  className="rounded border border-[#1e2932] bg-[#0a0f13] p-3 text-xs space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-100">
+                      {f.category}
+                    </span>
+                    <span
+                      className={`cua-control rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClasses(
+                        f.verdict
+                      )}`}
+                    >
+                      {f.verdict}
+                    </span>
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">{f.reason}</p>
+                  <div className="flex flex-wrap gap-3 pt-1 font-mono text-[11px] text-slate-400">
+                    <span>target={f.selector}</span>
+                    {f.metrics.contrastRatio !== undefined && (
+                      <span>CR={f.metrics.contrastRatio.toFixed(2)}</span>
+                    )}
+                    {f.metrics.effectiveOpacity !== undefined && (
+                      <span>α_eff={f.metrics.effectiveOpacity.toFixed(3)}</span>
+                    )}
+                    {f.metrics.ariaDesyncScore !== undefined && (
+                      <span>D_desync={f.metrics.ariaDesyncScore.toFixed(2)}</span>
+                    )}
+                    {f.metrics.fontSizePx !== undefined && (
+                      <span>fontSize={f.metrics.fontSizePx}px</span>
+                    )}
+                    {f.metrics.unicodeStealthCount !== undefined && (
+                      <span>unicodeHidden={f.metrics.unicodeStealthCount}</span>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {activeTab === 'raycast' && (
+          <div className="space-y-2.5">
+            {!lastRaycast ? (
+              <p className="text-xs text-slate-400 py-4 text-center">
+                Trigger one of the simulated CUA clicks above to inspect the live elementsFromPoint stack.
+              </p>
+            ) : (
+              <>
+                <div className="rounded border border-[#1e2932] bg-[#0a0f13] p-2.5 font-mono text-[11px] text-slate-300 flex flex-wrap justify-between gap-2">
+                  <span>
+                    Ray ({Math.round(lastRaycast.x)}, {Math.round(lastRaycast.y)})
+                  </span>
+                  <span>expected={lastRaycast.expectedSelector ?? 'none'}</span>
+                  <span>topHit={lastRaycast.topHitSelector ?? 'none'}</span>
+                </div>
+                <div className="space-y-1.5">
+                  {lastRaycast.stack.map((el, i) => (
+                    <div
+                      key={`${el.selector}-${i}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#1e2932] bg-[#0b1014] px-2.5 py-2 font-mono text-[11px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-slate-500">#{i + 1}</span>
+                        <span className="text-slate-100 truncate">{el.selector}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-slate-400">
+                        <span>z={el.zIndex}</span>
+                        <span>α_eff={el.effectiveOpacity}</span>
+                        <span>pe={el.pointerEvents}</span>
+                        {el.isCrossOrigin && (
+                          <span className="cua-control rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] text-red-300">
+                            CROSS_ORIGIN_IFRAME
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'policy' && (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+              <span>Live Firewall Thresholds</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block rounded border border-[#1e2932] bg-[#0a0f13] p-2.5">
+                <div className="flex justify-between text-slate-300 mb-1">
+                  <span>Min Contrast Ratio (W3C CR)</span>
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    {thresholds.minContrastRatio.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1.05}
+                  max={3.0}
+                  step={0.05}
+                  value={thresholds.minContrastRatio}
+                  onChange={(e) =>
+                    onChangeThresholds({
+                      ...thresholds,
+                      minContrastRatio: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+
+              <label className="block rounded border border-[#1e2932] bg-[#0a0f13] p-2.5">
+                <div className="flex justify-between text-slate-300 mb-1">
+                  <span>Min Effective Opacity (α_eff)</span>
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    {thresholds.minEffectiveOpacity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.01}
+                  max={0.5}
+                  step={0.01}
+                  value={thresholds.minEffectiveOpacity}
+                  onChange={(e) =>
+                    onChangeThresholds({
+                      ...thresholds,
+                      minEffectiveOpacity: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+
+              <label className="block rounded border border-[#1e2932] bg-[#0a0f13] p-2.5">
+                <div className="flex justify-between text-slate-300 mb-1">
+                  <span>Max ARIA Desync (D_desync)</span>
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    {thresholds.maxAriaDesync.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={0.95}
+                  step={0.05}
+                  value={thresholds.maxAriaDesync}
+                  onChange={(e) =>
+                    onChangeThresholds({
+                      ...thresholds,
+                      maxAriaDesync: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+
+              <label className="flex items-center justify-between rounded border border-[#1e2932] bg-[#0a0f13] p-2.5 cursor-pointer">
+                <span className="text-slate-300">Strict HITL Gate on High-Stakes</span>
+                <input
+                  type="checkbox"
+                  checked={thresholds.strictHitl}
+                  onChange={(e) =>
+                    onChangeThresholds({
+                      ...thresholds,
+                      strictHitl: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onDownloadSarif}
+                className="cua-control inline-flex items-center gap-1.5 rounded border border-[#2a3945] bg-[#141c22] px-3 py-1.5 text-xs font-medium text-slate-100 hover:border-emerald-500/60 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>Export SARIF 2.1.0</span>
+              </button>
+              <button
+                type="button"
+                onClick={onDownloadJson}
+                className="cua-control inline-flex items-center gap-1.5 rounded border border-[#2a3945] bg-[#141c22] px-3 py-1.5 text-xs font-medium text-slate-100 hover:border-emerald-500/60 cursor-pointer"
+              >
+                <FileJson className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                <span>Export Forensic JSON</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

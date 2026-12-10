@@ -1,0 +1,21 @@
+{
+  "name": "@cuashield/dom-scanner",
+  "version": "1.0.0",
+  "description": "Zero-dependency W3C optical contrast, ancestor opacity, ARIA divergence, and spatial raycasting firewall scanner",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./probe": "./dist/probe.iife.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node ./scripts/build-probe.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT"
+}
