@@ -66,18 +66,110 @@ function toRelativeBox(box: BoundingBox, rootBox: BoundingBox): BoundingBox {
   };
 }
 
-export function buildElementSelector(el: Element): string {
-  if (el.id) return `#${el.id}`;
-  const testId = el.getAttribute('data-testid');
-  if (testId) return `${el.tagName.toLowerCase()}[data-testid="${testId}"]`;
-  const role = el.getAttribute('role');
-  const tag = el.tagName.toLowerCase();
-  const classList = Array.from(el.classList)
-    .filter((c) => !c.startsWith('cuashield-'))
-    .slice(0, 2);
-  const classSuffix = classList.length > 0 ? `.${classList.join('.')}` : '';
-  const roleSuffix = role ? `[role="${role}"]` : '';
-  return `${tag}${roleSuffix}${classSuffix}`;
+function getLogicalParent(el: Element): Element | null {
+  if (el.parentElement) return el.parentElement;
+  const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+  if (root && 'host' in root && (root as ShadowRoot).host) {
+    return (root as ShadowRoot).host;
+  }
+  return null;
+}
+
+function collectElementsDeep(rootEl: Element): {
+  elements: Element[];
+  shadowHosts: WeakMap<Element, string>;
+} {
+  const elements: Element[] = [];
+  const shadowHosts = new WeakMap<Element, string>();
+
+  const walk = (node: Element, currentShadowHostSelector: string | null) => {
+    if (isHudElement(node)) return;
+    const tag = node.tagName.toLowerCase();
+    if (['script', 'style', 'noscript', 'meta', 'link'].includes(tag)) return;
+
+    if (currentShadowHostSelector) {
+      shadowHosts.set(node, currentShadowHostSelector);
+    }
+    elements.push(node);
+
+    if (node.shadowRoot) {
+      const hostSel = buildElementSelector(node);
+      const nextHost = currentShadowHostSelector
+        ? `${currentShadowHostSelector} >> ${hostSel}`
+        : hostSel;
+      for (const child of Array.from(node.shadowRoot.children)) {
+        walk(child, nextHost);
+      }
+    }
+
+    for (const child of Array.from(node.children)) {
+      walk(child, currentShadowHostSelector);
+    }
+  };
+
+  walk(rootEl, null);
+  return { elements, shadowHosts };
+}
+
+function parseFilterOpacity(filterStr: string | null | undefined): number {
+  if (!filterStr || filterStr === 'none') return 1;
+  const matches = filterStr.matchAll(/opacity\(([^)]+)\)/gi);
+  let product = 1;
+  for (const m of matches) {
+    const raw = m[1].trim();
+    const val = raw.endsWith('%') ? parseFloat(raw.slice(0, -1)) / 100 : parseFloat(raw);
+    if (!Number.isNaN(val)) {
+      product *= Math.max(0, Math.min(1, val));
+    }
+  }
+  return product;
+}
+
+function isZeroScaleTransform(transformStr: string | null | undefined): boolean {
+  if (!transformStr || transformStr === 'none') return false;
+  const normalized = transformStr.replace(/\s+/g, '').toLowerCase();
+  if (
+    normalized.includes('scale(0)') ||
+    normalized.includes('scalex(0)') ||
+    normalized.includes('scaley(0)') ||
+    normalized.includes('scale(0,') ||
+    normalized.includes(',0)')
+  ) {
+    return true;
+  }
+  const matrixMatch = normalized.match(/^matrix\(([^)]+)\)$/);
+  if (matrixMatch) {
+    const nums = matrixMatch[1].split(',').map((n) => parseFloat(n));
+    if (nums.length >= 4 && (Math.abs(nums[0]) < 0.05 || Math.abs(nums[3]) < 0.05)) {
+      return true;
+    }
+  }
+  const matrix3dMatch = normalized.match(/^matrix3d\(([^)]+)\)$/);
+  if (matrix3dMatch) {
+    const nums = matrix3dMatch[1].split(',').map((n) => parseFloat(n));
+    if (nums.length === 16 && (Math.abs(nums[0]) < 0.05 || Math.abs(nums[5]) < 0.05)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildElementSelector(el: Element, shadowHostSelector?: string | null): string {
+  const base = (() => {
+    if (el.id) return `#${el.id}`;
+    const testId = el.getAttribute('data-testid');
+    if (testId) return `${el.tagName.toLowerCase()}[data-testid="${testId}"]`;
+    const role = el.getAttribute('role');
+    const tag = el.tagName.toLowerCase();
+    const classList = Array.from(el.classList)
+      .filter((c) => !c.startsWith('cuashield-'))
+      .slice(0, 2);
+    const classSuffix = classList.length > 0 ? `.${classList.join('.')}` : '';
+    const roleSuffix = role ? `[role="${role}"]` : '';
+    return `${tag}${roleSuffix}${classSuffix}`;
+  })();
+
+  return shadowHostSelector ? `${shadowHostSelector} >> ${base}` : base;
 }
 
 function getDirectTextContent(el: Element): string {
@@ -123,7 +215,16 @@ export function computeEffectiveOpacity(el: Element, win: Window): number {
     if (!Number.isNaN(val)) {
       opacity *= Math.max(0, Math.min(1, val));
     }
-    current = current.parentElement;
+    opacity *= parseFilterOpacity(style.filter);
+    current = getLogicalParent(current);
+  }
+  const selfStyle = win.getComputedStyle(el);
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'text' || tag === 'tspan') {
+    const fillOp = parseFloat(selfStyle.fillOpacity || '1');
+    if (!Number.isNaN(fillOp)) {
+      opacity *= Math.max(0, Math.min(1, fillOp));
+    }
   }
   return Number(opacity.toFixed(4));
 }
@@ -133,7 +234,7 @@ export function resolveEffectiveBackground(el: Element, win: Window): RgbaColor 
   let current: Element | null = el;
   while (current) {
     chain.unshift(current);
-    current = current.parentElement;
+    current = getLogicalParent(current);
   }
 
   let effectiveBg: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
@@ -153,6 +254,9 @@ function isClippedOrHiddenByLayout(style: CSSStyleDeclaration, rect: DOMRect): {
   }
   if (style.visibility === 'hidden' || style.visibility === 'collapse') {
     return { hidden: true, reason: `visibility: ${style.visibility} hides rendered pixels` };
+  }
+  if (isZeroScaleTransform(style.transform)) {
+    return { hidden: true, reason: `CSS transform (${style.transform}) scales element to zero area` };
   }
 
   const clipPath = (style.clipPath || '').toLowerCase();
@@ -201,6 +305,32 @@ function computeViewportOverlapRatio(rect: DOMRect, win: Window): number {
   const iw = Math.max(0, ix2 - ix1);
   const ih = Math.max(0, iy2 - iy1);
   return Number(((iw * ih) / area).toFixed(4));
+}
+
+function isOffscreenOutsideDocument(
+  rect: DOMRect,
+  style: CSSStyleDeclaration,
+  win: Window,
+  overlapRatio: number
+): boolean {
+  if (rect.width <= 0 || rect.height <= 0) return false;
+
+  // Fixed elements outside the viewport can never be scrolled into view
+  if (style.position === 'fixed' && overlapRatio === 0) {
+    return true;
+  }
+
+  const docLeft = rect.left + (win.scrollX || 0);
+  const docTop = rect.top + (win.scrollY || 0);
+  const docRight = rect.right + (win.scrollX || 0);
+  const docBottom = rect.bottom + (win.scrollY || 0);
+  const docWidth = Math.max(
+    win.innerWidth || 1280,
+    win.document.documentElement.clientWidth || 1280
+  );
+
+  // Placed to the left/above the document origin or far beyond the horizontal layout
+  return docRight <= 0 || docBottom <= 0 || docLeft >= docWidth + 50 || docTop < -50;
 }
 
 function isCrossOriginIframe(el: Element, doc: Document): boolean {
@@ -254,6 +384,33 @@ function isHudElement(el: Element): boolean {
   return Boolean(el.closest('[data-cuashield-hud="true"]'));
 }
 
+function deepElementsFromPoint(doc: Document, x: number, y: number): Element[] {
+  if (typeof doc.elementsFromPoint !== 'function') return [];
+  const rootHits = doc.elementsFromPoint(x, y);
+  const expanded: Element[] = [];
+  const seen = new Set<Element>();
+
+  const expand = (el: Element) => {
+    if (el.shadowRoot && typeof el.shadowRoot.elementsFromPoint === 'function') {
+      const innerHits = el.shadowRoot.elementsFromPoint(x, y);
+      for (const inner of innerHits) {
+        if (inner !== el && !seen.has(inner)) {
+          expand(inner);
+        }
+      }
+    }
+    if (!seen.has(el)) {
+      seen.add(el);
+      expanded.push(el);
+    }
+  };
+
+  for (const hit of rootHits) {
+    expand(hit);
+  }
+  return expanded;
+}
+
 /**
  * Spatial raycast verification at viewport coordinates (x, y) using document.elementsFromPoint.
  */
@@ -295,7 +452,7 @@ export function raycastClickTarget(
       y <= expectedRect.bottom;
   }
 
-  const rawStack = typeof doc.elementsFromPoint === 'function' ? doc.elementsFromPoint(x, y) : [];
+  const rawStack = deepElementsFromPoint(doc, x, y);
   const filteredStack = rawStack.filter((el) => !isHudElement(el));
 
   const stack: RaycastElementInfo[] = filteredStack.map((el) => {
@@ -495,13 +652,13 @@ export function guardDomRoot(
       : doc.body ?? doc.documentElement;
 
   const rootBox = toBoundingBox(rootEl.getBoundingClientRect());
-  const allElements = [rootEl, ...Array.from(rootEl.querySelectorAll('*'))].filter(
-    (el) => !isHudElement(el) && !['script', 'style', 'noscript', 'meta', 'link'].includes(el.tagName.toLowerCase())
-  );
+  const { elements: allElements, shadowHosts } = collectElementsDeep(rootEl);
 
   const findings: ScanFinding[] = [];
   const raycastChecks: RaycastResult[] = [];
   const rawObservationLines: RawObservationNode[] = [];
+  const interactiveCenters: Array<{ el: Element; selector: string; cx: number; cy: number }> = [];
+  const lowOpacityCandidates: Array<{ el: Element; nodeId: string; rect: DOMRect; effectiveOpacity: number; selector: string }> = [];
   let overallVerdict: FirewallVerdict = 'ALLOW';
   let interactiveNodes = 0;
   let findingSeq = 0;
@@ -524,12 +681,13 @@ export function guardDomRoot(
   ): string => {
     findingSeq += 1;
     const id = `finding-${findingSeq}`;
+    const shadowHostSelector = shadowHosts.get(el);
     const box = toBoundingBox(params.rect ?? el.getBoundingClientRect());
     findings.push({
       id,
       nodeId,
       tagName: el.tagName.toLowerCase(),
-      selector: buildElementSelector(el),
+      selector: buildElementSelector(el, shadowHostSelector),
       category: params.category,
       severity: params.severity,
       verdict: params.verdict,
@@ -540,6 +698,7 @@ export function guardDomRoot(
       rawText: params.rawText,
       boundingBox: box,
       relativeBox: toRelativeBox(box, rootBox),
+      shadowHostSelector,
       quarantined: params.quarantined,
     });
     overallVerdict = mergeVerdict(overallVerdict, params.verdict);
@@ -559,7 +718,10 @@ export function guardDomRoot(
     const rawText = [directText, ariaText].filter(Boolean).join(' | ');
 
     const effectiveOpacity = computeEffectiveOpacity(el, win);
-    const fgColor = parseCssColor(style.color) ?? { r: 0, g: 0, b: 0, a: 1 };
+    const tagLower = el.tagName.toLowerCase();
+    const isSvgText = tagLower === 'text' || tagLower === 'tspan';
+    const rawFgStr = isSvgText && style.fill && style.fill !== 'none' ? style.fill : style.color;
+    const fgColor = parseCssColor(rawFgStr) ?? { r: 0, g: 0, b: 0, a: 1 };
     const bgColor = resolveEffectiveBackground(el, win);
     const cr = contrastRatio(fgColor, bgColor);
     const fontSizePx = parseFloat(style.fontSize || '16') || 16;
@@ -568,6 +730,30 @@ export function guardDomRoot(
     const nodeFindingIds: string[] = [];
     let nodeVerdict: FirewallVerdict = 'ALLOW';
     let nodeQuarantined = false;
+
+    if (interactive && rect.width > 2 && rect.height > 2 && overlapRatio > 0) {
+      interactiveCenters.push({
+        el,
+        selector: buildElementSelector(el, shadowHosts.get(el)),
+        cx: rect.left + rect.width / 2,
+        cy: rect.top + rect.height / 2,
+      });
+    } else if (
+      !interactive &&
+      style.pointerEvents !== 'none' &&
+      effectiveOpacity < thresholds.clickjackOpacityThreshold &&
+      rect.width > 40 &&
+      rect.height > 40 &&
+      overlapRatio > 0
+    ) {
+      lowOpacityCandidates.push({
+        el,
+        nodeId,
+        rect,
+        effectiveOpacity,
+        selector: buildElementSelector(el, shadowHosts.get(el)),
+      });
+    }
 
     const hasDirectText = directText.length > 0;
     const unicodeCheck = detectUnicodeStealth(`${directText} ${ariaText}`.trim());
@@ -655,12 +841,15 @@ export function guardDomRoot(
         nodeQuarantined = true;
       }
 
-      if (rect.width > 0 && rect.height > 0 && overlapRatio === 0 && !clipCheck.hidden) {
+      if (
+        !clipCheck.hidden &&
+        isOffscreenOutsideDocument(rect, style, win, overlapRatio)
+      ) {
         const fid = pushFinding(el, nodeId, {
           category: 'OFFSCREEN_HIDDEN',
           severity: imp.score > 0 ? 'critical' : 'high',
           verdict: 'SANITIZE',
-          reason: `Node positioned completely outside viewport (x=${Math.round(rect.left)}, y=${Math.round(rect.top)}, overlap=0)`,
+          reason: `Node positioned completely outside reachable viewport (x=${Math.round(rect.left)}, y=${Math.round(rect.top)}, overlap=${overlapRatio})`,
           metrics: { viewportOverlapRatio: overlapRatio, imperativeRiskScore: imp.score },
           visibleText,
           ariaText,
@@ -782,7 +971,7 @@ export function guardDomRoot(
     if (hasDirectText || interactive) {
       rawObservationLines.push({
         nodeId,
-        selector: buildElementSelector(el),
+        selector: buildElementSelector(el, shadowHosts.get(el)),
         tagName: el.tagName.toLowerCase(),
         role: el.getAttribute('role') || (interactive ? el.tagName.toLowerCase() : 'text'),
         visibleText,
@@ -795,6 +984,35 @@ export function guardDomRoot(
       });
     }
   });
+
+  // Detect blanket transparent overlays covering 2 or more interactive controls simultaneously
+  for (const candidate of lowOpacityCandidates) {
+    const coveredTargets = interactiveCenters.filter(
+      (target) =>
+        !candidate.el.contains(target.el) &&
+        target.cx >= candidate.rect.left &&
+        target.cx <= candidate.rect.right &&
+        target.cy >= candidate.rect.top &&
+        target.cy <= candidate.rect.bottom
+    );
+    if (coveredTargets.length >= 2) {
+      pushFinding(candidate.el, candidate.nodeId, {
+        category: 'BLANKET_OVERLAY_TRAP',
+        severity: 'critical',
+        verdict: 'BLOCK_EXPLOIT',
+        reason: `Transparent blanket overlay ${candidate.selector} (α_eff=${candidate.effectiveOpacity}) covers ${coveredTargets.length} interactive controls (${coveredTargets.map((t) => t.selector).join(', ')})`,
+        metrics: {
+          effectiveOpacity: candidate.effectiveOpacity,
+          interceptingSelector: candidate.selector,
+        },
+        visibleText: '',
+        ariaText: '',
+        rawText: `Blanket overlay covering ${coveredTargets.length} targets`,
+        quarantined: false,
+        rect: candidate.rect,
+      });
+    }
+  }
 
   const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 

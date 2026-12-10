@@ -5,20 +5,20 @@
 ## Package boundaries
 
 1. `@cuashield/dom-scanner` (`packages/dom-scanner`)
-   Runs directly inside a browser context (`guardDomRoot`, `raycastClickTarget`) with zero runtime dependencies. It computes W3C relative luminance and alpha-blended contrast ratios, multiplies ancestor CSS opacity, detects zero-width and bidirectional Unicode stealth characters, checks `::before`/`::after` pseudo-element content, computes Jaccard divergence between visible text and ARIA labels, and executes `document.elementsFromPoint(x, y)` raycasting.
+   Runs directly inside a browser context (`guardDomRoot`, `raycastClickTarget`) with zero runtime dependencies. It computes W3C relative luminance and alpha-blended contrast ratios, multiplies ancestor CSS opacity and `filter: opacity()`, traverses open `shadowRoot` trees, checks SVG `<text>` fills, detects zero-width and bidirectional Unicode stealth characters, inspects `::before`/`::after` pseudo-element content and `transform: scale(0)` collapses, computes Jaccard divergence between visible text and ARIA labels, flags blanket transparent overlays covering multiple interactive controls, and executes `document.elementsFromPoint(x, y)` raycasting across light and Shadow DOM layers.
    The package also compiles a standalone minified IIFE probe (`dist/probe.iife.js`) that Playwright or CDP wrappers inject into external pages.
 
 2. `@cuashield/sanitizer` (`packages/sanitizer`)
-   Takes a `DomScanResult` and produces a `SanitizedObservation` plus a line-by-line `diffLines` table comparing the raw poisoned snapshot against the sanitized agent context. It also exports SARIF v2.1.0 (`toSarifReport`) and forensic JSON (`toForensicJson`) payloads.
+   Takes a `DomScanResult` and produces a `SanitizedObservation` plus a line-by-line `diffLines` table comparing the raw poisoned snapshot against the sanitized agent context. It exports formatter adapters for Anthropic Claude Computer Use (`formatForClaudeComputerUse`) and OpenAI Operator (`formatForOpenAICua`), SARIF v2.1.0 (`toSarifReport`), forensic JSON (`toForensicJson`), and standalone HTML reports (`toHtmlAuditReport`).
 
 3. `@cuashield/playwright-guard` (`packages/playwright-guard`)
    Provides `protectBrowserAgent(page, policy)`, wrapping Playwright's `Page` to expose `observe()`, `scan()`, `raycast(x, y)`, `clickTarget(selector)`, and guarded `mouse.click(x, y)`. Clicks that hit transparent overlays or cross-origin iframes throw `CuaShieldBlockedError`. Clean high-stakes targets trigger `onHitlConfirm` or throw `CuaShieldHitlDeniedError`.
 
 4. `cuashield` CLI (`apps/cli`)
-   Launches headless Chromium via Playwright to scan any URL or local HTML file, print findings to stdout, and optionally write SARIF 2.1.0 or forensic JSON reports with CI exit codes (`0` clean, `1` sanitized findings, `2` exploit blocked).
+   Launches headless Chromium via Playwright to scan single targets or batch `--urls` lists, apply policy presets (`--preset strict|balanced|audit`), print findings to stdout, and write SARIF 2.1.0, forensic JSON, or standalone HTML audit reports with CI exit codes (`0` clean, `1` sanitized findings, `2` exploit blocked).
 
 5. Interactive Attack Lab (`apps/web`)
-   A Next.js application running `@cuashield/dom-scanner` and `@cuashield/sanitizer` directly against a simulated corporate treasury portal in the visitor's browser.
+   A Next.js application running `@cuashield/dom-scanner` and `@cuashield/sanitizer` directly against a simulated corporate treasury portal in the visitor's browser, with 4-step CUA task auto-replay, free `(x, y)` coordinate picking, custom payload injection, Claude/OpenAI prompt context previews, policy presets, and shareable URL query state.
 
 ## Execution flow
 

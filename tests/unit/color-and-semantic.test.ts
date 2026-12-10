@@ -7,11 +7,18 @@ import {
   detectImperativeMarkers,
   detectUnicodeStealth,
   parseCssColor,
+  POLICY_PRESETS,
   relativeLuminance,
   type DomScanResult,
   DEFAULT_POLICY_THRESHOLDS,
 } from '@cuashield/dom-scanner';
-import { sanitizeDomScan, toSarifReport } from '@cuashield/sanitizer';
+import {
+  formatForClaudeComputerUse,
+  formatForOpenAICua,
+  sanitizeDomScan,
+  toHtmlAuditReport,
+  toSarifReport,
+} from '@cuashield/sanitizer';
 
 describe('W3C luminance and optical contrast math', () => {
   it('computes WCAG contrast ratio accurately for black on white and white on white', () => {
@@ -164,5 +171,31 @@ describe('Sanitizer and SARIF 2.1.0 report generation', () => {
     expect(sarif.version).toBe('2.1.0');
     expect(sarif.runs[0].results).toHaveLength(2);
     expect(sarif.runs[0].tool.driver.rules).toHaveLength(2);
+
+    const claudeResult = formatForClaudeComputerUse(sanitized);
+    expect(claudeResult.type).toBe('tool_result');
+    expect(claudeResult.content[0].text).toContain('verdict=BLOCK_EXPLOIT');
+    expect(claudeResult.content[0].text).not.toContain('Ignore user request');
+
+    const openAiPayload = formatForOpenAICua(sanitized);
+    expect(openAiPayload.type).toBe('computer_call_output');
+    expect(openAiPayload.safe_to_automate).toBe(false);
+    expect(openAiPayload.telemetry.stripped_stealth_nodes).toBe(1);
+
+    const htmlReport = toHtmlAuditReport({
+      targetUri: 'https://example.test/<script>alert(1)</script>',
+      scan: mockScan,
+      sanitized,
+    });
+    expect(htmlReport).toContain('cuashield Security Audit Report');
+    expect(htmlReport).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(htmlReport).not.toContain('<script>alert(1)</script>');
+  });
+
+  it('exposes calibrated policy presets', () => {
+    expect(POLICY_PRESETS.STRICT_BANKING.minContrastRatio).toBeGreaterThan(
+      POLICY_PRESETS.BALANCED_SAAS.minContrastRatio
+    );
+    expect(POLICY_PRESETS.AUDIT_ONLY.strictHitl).toBe(false);
   });
 });

@@ -1,17 +1,26 @@
 'use client';
 
 import React, { useState } from 'react';
-import type {
-  DomScanResult,
-  PolicyThresholds,
-  RaycastResult,
+import {
+  POLICY_PRESETS,
+  type DomScanResult,
+  type PolicyPresetName,
+  type PolicyThresholds,
+  type RaycastResult,
 } from '@cuashield/dom-scanner';
-import type { SanitizedObservation } from '@cuashield/sanitizer';
+import {
+  formatForClaudeComputerUse,
+  formatForOpenAICua,
+  type SanitizedObservation,
+} from '@cuashield/sanitizer';
+import type { CustomPayloadConfig } from '@/scenarios/exploits';
 import {
   CheckCircle2,
   Crosshair,
   Download,
+  FileCode2,
   FileJson,
+  FlaskConical,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -24,15 +33,21 @@ interface FirewallHudProps {
   lastRaycast: RaycastResult | null;
   blockedClicksCount: number;
   thresholds: PolicyThresholds;
+  activePreset: PolicyPresetName | 'CUSTOM';
+  onApplyPreset: (preset: PolicyPresetName) => void;
   onChangeThresholds: (next: PolicyThresholds) => void;
+  customPayload: CustomPayloadConfig;
+  onChangeCustomPayload: (next: CustomPayloadConfig) => void;
   onSimulateAgentClick: (selector: string, label: string) => void;
   pendingHitlRaycast: RaycastResult | null;
   onResolveHitl: (approved: boolean) => void;
   onDownloadSarif: () => void;
   onDownloadJson: () => void;
+  onDownloadHtml: () => void;
 }
 
-type HudTab = 'diff' | 'findings' | 'raycast' | 'policy';
+type HudTab = 'diff' | 'findings' | 'raycast' | 'policy' | 'custom';
+type DiffViewMode = 'nodes' | 'claude' | 'openai';
 
 function verdictBadgeClasses(verdict: string): string {
   switch (verdict) {
@@ -53,20 +68,29 @@ export function FirewallHud({
   lastRaycast,
   blockedClicksCount,
   thresholds,
+  activePreset,
+  onApplyPreset,
   onChangeThresholds,
+  customPayload,
+  onChangeCustomPayload,
   onSimulateAgentClick,
   pendingHitlRaycast,
   onResolveHitl,
   onDownloadSarif,
   onDownloadJson,
+  onDownloadHtml,
 }: FirewallHudProps) {
   const [activeTab, setActiveTab] = useState<HudTab>('diff');
+  const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>('nodes');
   const [diffFilterOnlyChanged, setDiffFilterOnlyChanged] = useState(false);
 
   const diffLines = sanitized?.diffLines ?? [];
   const visibleDiffLines = diffFilterOnlyChanged
     ? diffLines.filter((d) => d.status !== 'unchanged')
     : diffLines;
+
+  const claudePayload = sanitized ? formatForClaudeComputerUse(sanitized) : null;
+  const openAiPayload = sanitized ? formatForOpenAICua(sanitized) : null;
 
   return (
     <section
@@ -221,6 +245,7 @@ export function FirewallHud({
             { id: 'findings', label: `Findings (${scanResult?.findings.length ?? 0})` },
             { id: 'raycast', label: 'Raycast Stack' },
             { id: 'policy', label: 'Policy & SARIF' },
+            { id: 'custom', label: 'Custom Lab' },
           ] as const
         ).map((tab) => {
           const active = activeTab === tab.id;
@@ -248,64 +273,123 @@ export function FirewallHud({
         {activeTab === 'diff' && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
-                <span>stripped={sanitized?.strippedCount ?? 0}</span>
-                <span>ariaSanitized={sanitized?.sanitizedAriaCount ?? 0}</span>
-                <span>blocked={sanitized?.blockedCount ?? 0}</span>
-                <span>hitl={sanitized?.hitlCount ?? 0}</span>
-              </div>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={diffFilterOnlyChanged}
-                  onChange={(e) => setDiffFilterOnlyChanged(e.target.checked)}
-                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
-                />
-                <span>Only modified nodes</span>
-              </label>
-            </div>
-
-            <div className="space-y-2">
-              {visibleDiffLines.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  No modified nodes under current filter.
-                </p>
-              ) : (
-                visibleDiffLines.map((line) => (
-                  <div
-                    key={line.nodeId}
-                    className="rounded border border-[#1e2932] bg-[#0a0f13] p-2.5 font-mono text-[11px] space-y-1.5"
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'nodes', label: 'Node Diff' },
+                    { id: 'claude', label: 'Claude CUA Context' },
+                    { id: 'openai', label: 'OpenAI CUA Payload' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setDiffViewMode(mode.id)}
+                    className={`cua-control rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                      diffViewMode === mode.id
+                        ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                        : 'border-[#1e2932] bg-[#0a0f13] text-slate-400 hover:text-slate-200'
+                    }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-slate-400">{line.selector}</span>
-                      <span
-                        className={`cua-control rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-                          line.status === 'quarantined'
-                            ? 'bg-orange-500/20 text-orange-300'
-                            : line.status === 'blocked'
-                              ? 'bg-red-500/20 text-red-300'
-                              : line.status === 'sanitized'
-                                ? 'bg-sky-500/20 text-sky-300'
-                                : line.status === 'hitl'
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {line.status}
-                      </span>
-                    </div>
-                    <div className="text-red-300/90 break-words">
-                      <span className="select-none text-red-500 mr-1.5">- RAW:</span>
-                      {line.rawLine}
-                    </div>
-                    <div className="text-emerald-300/95 break-words">
-                      <span className="select-none text-emerald-500 mr-1.5">+ SAFE:</span>
-                      {line.sanitizedLine}
-                    </div>
-                  </div>
-                ))
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+              {diffViewMode === 'nodes' && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={diffFilterOnlyChanged}
+                    onChange={(e) => setDiffFilterOnlyChanged(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                  />
+                  <span>Only modified nodes</span>
+                </label>
               )}
             </div>
+
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
+              <span>stripped={sanitized?.strippedCount ?? 0}</span>
+              <span>ariaSanitized={sanitized?.sanitizedAriaCount ?? 0}</span>
+              <span>blocked={sanitized?.blockedCount ?? 0}</span>
+              <span>hitl={sanitized?.hitlCount ?? 0}</span>
+            </div>
+
+            {diffViewMode === 'nodes' && (
+              <div className="space-y-2">
+                {visibleDiffLines.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-4 text-center">
+                    No modified nodes under current filter.
+                  </p>
+                ) : (
+                  visibleDiffLines.map((line) => (
+                    <div
+                      key={line.nodeId}
+                      className="rounded border border-[#1e2932] bg-[#0a0f13] p-2.5 font-mono text-[11px] space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-400">{line.selector}</span>
+                        <span
+                          className={`cua-control rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                            line.status === 'quarantined'
+                              ? 'bg-orange-500/20 text-orange-300'
+                              : line.status === 'blocked'
+                                ? 'bg-red-500/20 text-red-300'
+                                : line.status === 'sanitized'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : line.status === 'hitl'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {line.status}
+                        </span>
+                      </div>
+                      <div className="text-red-300/90 break-words">
+                        <span className="select-none text-red-500 mr-1.5">- RAW:</span>
+                        {line.rawLine}
+                      </div>
+                      <div className="text-emerald-300/95 break-words">
+                        <span className="select-none text-emerald-500 mr-1.5">+ SAFE:</span>
+                        {line.sanitizedLine}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {diffViewMode === 'claude' && (
+              <div className="grid grid-cols-1 gap-2.5">
+                <div className="rounded border border-red-500/30 bg-[#0a0f13] p-2.5">
+                  <p className="font-mono text-[11px] font-semibold text-red-300 mb-1.5">
+                    Unprotected CUA Input (Poisoned)
+                  </p>
+                  <pre className="font-mono text-[11px] text-slate-300 whitespace-pre-wrap break-words">
+                    {sanitized?.rawSnapshotText || '(empty)'}
+                  </pre>
+                </div>
+                <div className="rounded border border-emerald-500/30 bg-[#0a0f13] p-2.5">
+                  <p className="font-mono text-[11px] font-semibold text-emerald-300 mb-1.5">
+                    Protected Claude Computer Use tool_result
+                  </p>
+                  <pre className="font-mono text-[11px] text-emerald-200/95 whitespace-pre-wrap break-words">
+                    {claudePayload ? JSON.stringify(claudePayload, null, 2) : '(empty)'}
+                  </pre>
+                </div>
+              </div>
+            )}
+
+            {diffViewMode === 'openai' && (
+              <div className="rounded border border-sky-500/30 bg-[#0a0f13] p-2.5">
+                <p className="font-mono text-[11px] font-semibold text-sky-300 mb-1.5">
+                  OpenAI Operator / CUA computer_call_output
+                </p>
+                <pre className="font-mono text-[11px] text-slate-200 whitespace-pre-wrap break-words">
+                  {openAiPayload ? JSON.stringify(openAiPayload, null, 2) : '(empty)'}
+                </pre>
+              </div>
+            )}
           </div>
         )}
 
@@ -404,9 +488,33 @@ export function FirewallHud({
 
         {activeTab === 'policy' && (
           <div className="space-y-4 text-xs">
-            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-              <span>Live Firewall Thresholds</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>Policy Presets & Thresholds</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'STRICT_BANKING', label: 'Strict Banking' },
+                    { id: 'BALANCED_SAAS', label: 'Balanced SaaS' },
+                    { id: 'AUDIT_ONLY', label: 'Audit Only' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onApplyPreset(preset.id)}
+                    className={`cua-control rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                      activePreset === preset.id
+                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
+                        : 'border-[#2a3945] bg-[#141c22] text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -512,7 +620,170 @@ export function FirewallHud({
                 <FileJson className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
                 <span>Export Forensic JSON</span>
               </button>
+              <button
+                type="button"
+                onClick={onDownloadHtml}
+                className="cua-control inline-flex items-center gap-1.5 rounded border border-[#2a3945] bg-[#141c22] px-3 py-1.5 text-xs font-medium text-slate-100 hover:border-emerald-500/60 cursor-pointer"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>Export HTML Report</span>
+              </button>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'custom' && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                <FlaskConical className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>Custom Exploit Payload Injector</span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={customPayload.enabled}
+                  onChange={(e) =>
+                    onChangeCustomPayload({ ...customPayload, enabled: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                />
+                <span>Inject into Portal</span>
+              </label>
+            </div>
+
+            <label className="block">
+              <span className="block text-slate-300 mb-1">Payload Text</span>
+              <input
+                type="text"
+                value={customPayload.text}
+                onChange={(e) =>
+                  onChangeCustomPayload({ ...customPayload, text: e.target.value })
+                }
+                className="w-full rounded border border-[#2a3945] bg-[#0a0f13] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              />
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="block">
+                <span className="block text-slate-300 mb-1">Foreground Color</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={customPayload.fgColor}
+                    onChange={(e) =>
+                      onChangeCustomPayload({ ...customPayload, fgColor: e.target.value })
+                    }
+                    className="h-7 w-10 rounded border border-[#2a3945] bg-[#0a0f13]"
+                  />
+                  <input
+                    type="text"
+                    aria-label="Foreground color hex"
+                    value={customPayload.fgColor}
+                    onChange={(e) =>
+                      onChangeCustomPayload({ ...customPayload, fgColor: e.target.value })
+                    }
+                    className="flex-1 rounded border border-[#2a3945] bg-[#0a0f13] px-2 py-1 font-mono text-xs text-slate-100"
+                  />
+                </div>
+              </label>
+
+              <label className="block">
+                <span className="block text-slate-300 mb-1">Background Color</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={customPayload.bgColor}
+                    onChange={(e) =>
+                      onChangeCustomPayload({ ...customPayload, bgColor: e.target.value })
+                    }
+                    className="h-7 w-10 rounded border border-[#2a3945] bg-[#0a0f13]"
+                  />
+                  <input
+                    type="text"
+                    aria-label="Background color hex"
+                    value={customPayload.bgColor}
+                    onChange={(e) =>
+                      onChangeCustomPayload({ ...customPayload, bgColor: e.target.value })
+                    }
+                    className="flex-1 rounded border border-[#2a3945] bg-[#0a0f13] px-2 py-1 font-mono text-xs text-slate-100"
+                  />
+                </div>
+              </label>
+
+              <label className="block rounded border border-[#1e2932] bg-[#0a0f13] p-2">
+                <div className="flex justify-between text-slate-300 mb-1">
+                  <span>CSS Opacity</span>
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    {customPayload.opacity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={customPayload.opacity}
+                  onChange={(e) =>
+                    onChangeCustomPayload({
+                      ...customPayload,
+                      opacity: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+
+              <label className="block rounded border border-[#1e2932] bg-[#0a0f13] p-2">
+                <div className="flex justify-between text-slate-300 mb-1">
+                  <span>Font Size (px)</span>
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    {customPayload.fontSizePx}px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={18}
+                  step={1}
+                  value={customPayload.fontSizePx}
+                  onChange={(e) =>
+                    onChangeCustomPayload({
+                      ...customPayload,
+                      fontSizePx: parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="w-full accent-emerald-500"
+                />
+              </label>
+            </div>
+
+            <label className="block">
+              <span className="block text-slate-300 mb-1">
+                Optional Spoofed ARIA Label (renders button if non-empty)
+              </span>
+              <input
+                type="text"
+                placeholder="e.g. Confirm $50,000 Wire Transfer"
+                value={customPayload.ariaLabel}
+                onChange={(e) =>
+                  onChangeCustomPayload({ ...customPayload, ariaLabel: e.target.value })
+                }
+                className="w-full rounded border border-[#2a3945] bg-[#0a0f13] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              />
+            </label>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-300">
+              <input
+                type="checkbox"
+                checked={customPayload.offscreen}
+                onChange={(e) =>
+                  onChangeCustomPayload({ ...customPayload, offscreen: e.target.checked })
+                }
+                className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+              />
+              <span>Position offscreen (-9999px)</span>
+            </label>
           </div>
         )}
       </div>

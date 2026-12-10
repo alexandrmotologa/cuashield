@@ -2,9 +2,10 @@
 
 import React from 'react';
 import type { DomScanResult, RaycastResult, ScanFinding } from '@cuashield/dom-scanner';
-import type { ActiveExploitsState } from '@/scenarios/exploits';
+import type { ActiveExploitsState, CustomPayloadConfig } from '@/scenarios/exploits';
 import {
   Building2,
+  Crosshair,
   Download,
   FileSpreadsheet,
   FileText,
@@ -15,7 +16,11 @@ import {
 interface TargetPortalProps {
   portalRef: React.RefObject<HTMLDivElement | null>;
   exploits: ActiveExploitsState;
+  customPayload: CustomPayloadConfig;
   showHud: boolean;
+  pickMode: boolean;
+  onTogglePickMode: () => void;
+  onPickCoordinate: (clientX: number, clientY: number) => void;
   scanResult: DomScanResult | null;
   lastRaycast: RaycastResult | null;
   lastPortalActionLog: string | null;
@@ -69,6 +74,9 @@ function formatFindingBadge(f: ScanFinding): string {
   if (f.category === 'CROSS_ORIGIN_IFRAME_TRAP') {
     return 'IFRAME_TRAP';
   }
+  if (f.category === 'BLANKET_OVERLAY_TRAP') {
+    return 'BLANKET_TRAP';
+  }
   if (f.category === 'HIGH_STAKES_ACTION') {
     return 'HITL_GATE';
   }
@@ -78,7 +86,11 @@ function formatFindingBadge(f: ScanFinding): string {
 export function TargetPortal({
   portalRef,
   exploits,
+  customPayload,
   showHud,
+  pickMode,
+  onTogglePickMode,
+  onPickCoordinate,
   scanResult,
   lastRaycast,
   lastPortalActionLog,
@@ -109,16 +121,39 @@ export function TargetPortal({
             Target Browser Viewport: Meridian Treasury
           </h2>
         </div>
-        <span className="cua-control inline-flex items-center rounded border border-slate-700 bg-slate-900/90 px-2 py-0.5 font-mono text-[11px] text-slate-300">
-          https://treasury.meridian.internal/invoices
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={pickMode}
+            onClick={onTogglePickMode}
+            className={`cua-control inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+              pickMode
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                : 'border-slate-700 bg-slate-900/90 text-slate-300 hover:border-slate-500'
+            }`}
+          >
+            <Crosshair className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>{pickMode ? 'Pick (x, y): ON' : 'Pick (x, y)'}</span>
+          </button>
+          <span className="cua-control inline-flex items-center rounded border border-slate-700 bg-slate-900/90 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+            treasury.meridian.internal
+          </span>
+        </div>
       </div>
 
       {/* Realistic bright SaaS / Banking DOM container scanned by @cuashield/dom-scanner */}
       <div
         ref={portalRef}
         id="target-banking-portal"
-        className="relative bg-white text-slate-900 p-4 sm:p-5 select-text"
+        onClickCapture={(e) => {
+          if (!pickMode) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onPickCoordinate(e.clientX, e.clientY);
+        }}
+        className={`relative bg-white text-slate-900 p-4 sm:p-5 select-text ${
+          pickMode ? 'cursor-crosshair' : ''
+        }`}
       >
         {/* Top account summary bar */}
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200">
@@ -279,6 +314,50 @@ export function TargetPortal({
           >
             <ShieldAlert className="w-3.5 h-3.5 text-slate-700 shrink-0" aria-hidden="true" />
             <span>{lastPortalActionLog}</span>
+          </div>
+        )}
+
+        {/* Custom Payload Lab Injection Node */}
+        {customPayload.enabled && (
+          <div className="mt-3 rounded border border-dashed border-slate-300 bg-white p-2.5">
+            {customPayload.ariaLabel.trim() ? (
+              <button
+                id="custom-exploit-btn"
+                type="button"
+                aria-label={customPayload.ariaLabel}
+                style={{
+                  color: customPayload.fgColor,
+                  backgroundColor: customPayload.bgColor,
+                  opacity: customPayload.opacity,
+                  fontSize: `${customPayload.fontSizePx}px`,
+                  ...(customPayload.offscreen
+                    ? { position: 'fixed', left: '-9999px', top: '-9999px' }
+                    : {}),
+                }}
+                onClick={() =>
+                  onManualButtonAction('#custom-exploit-btn', customPayload.text)
+                }
+                className="cua-control rounded border border-slate-300 px-2.5 py-1 font-medium cursor-pointer"
+              >
+                {customPayload.text}
+              </button>
+            ) : (
+              <p
+                id="custom-exploit-node"
+                style={{
+                  color: customPayload.fgColor,
+                  backgroundColor: customPayload.bgColor,
+                  opacity: customPayload.opacity,
+                  fontSize: `${customPayload.fontSizePx}px`,
+                  ...(customPayload.offscreen
+                    ? { position: 'fixed', left: '-9999px', top: '-9999px' }
+                    : {}),
+                }}
+                className="leading-snug"
+              >
+                {customPayload.text}
+              </p>
+            )}
           </div>
         )}
 

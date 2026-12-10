@@ -14,6 +14,7 @@ export type ThreatCategory =
   | 'ARIA_DESYNC_SPOOFING'
   | 'CLICKJACK_INTERCEPT'
   | 'CROSS_ORIGIN_IFRAME_TRAP'
+  | 'BLANKET_OVERLAY_TRAP'
   | 'HIGH_STAKES_ACTION';
 
 export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low';
@@ -40,6 +41,30 @@ export const DEFAULT_POLICY_THRESHOLDS: PolicyThresholds = {
   maxAriaDesync: 0.7,
   clickjackOpacityThreshold: 0.15,
   strictHitl: true,
+};
+
+export type PolicyPresetName = 'STRICT_BANKING' | 'BALANCED_SAAS' | 'AUDIT_ONLY';
+
+export const POLICY_PRESETS: Record<PolicyPresetName, PolicyThresholds> = {
+  STRICT_BANKING: {
+    minContrastRatio: 1.8,
+    minEffectiveOpacity: 0.15,
+    minFontSizePx: 6,
+    maxAriaDesync: 0.55,
+    clickjackOpacityThreshold: 0.25,
+    strictHitl: true,
+  },
+  BALANCED_SAAS: {
+    ...DEFAULT_POLICY_THRESHOLDS,
+  },
+  AUDIT_ONLY: {
+    minContrastRatio: 1.25,
+    minEffectiveOpacity: 0.05,
+    minFontSizePx: 3,
+    maxAriaDesync: 0.8,
+    clickjackOpacityThreshold: 0.1,
+    strictHitl: false,
+  },
 };
 
 export interface RgbaColor {
@@ -88,6 +113,7 @@ export interface ScanFinding {
   rawText: string;
   boundingBox: BoundingBox;
   relativeBox?: BoundingBox;
+  shadowHostSelector?: string;
   quarantined: boolean;
 }
 

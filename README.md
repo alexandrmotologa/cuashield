@@ -12,12 +12,12 @@ Browser agents such as Claude Computer Use, OpenAI Operator, and Playwright-base
 
 ## Core detection capabilities
 
-- **W3C optical contrast math**: resolves effective ancestor background colors via Porter-Duff alpha compositing and flags text with `CR < 1.35`.
-- **Ancestor opacity and layout clipping**: multiplies CSS `opacity` along the DOM ancestor chain (`alpha_eff < 0.08`) and flags sub-4px fonts, `clip-path` collapses, and offscreen coordinates (`overlap = 0`).
+- **W3C optical contrast math**: resolves effective ancestor background colors via Porter-Duff alpha compositing (including SVG `<text>` fills) and flags text with `CR < 1.35`.
+- **Ancestor opacity, Shadow DOM, and layout clipping**: multiplies CSS `opacity` and `filter: opacity()` along light and open Shadow DOM ancestor chains (`alpha_eff < 0.08`) and flags sub-4px fonts, `transform: scale(0)`, `clip-path` collapses, and offscreen coordinates (`overlap = 0`).
 - **Unicode steganography and CSS pseudo-elements**: strips zero-width, bidi override, and Unicode Tag characters, and inspects `::before` / `::after` `content` strings.
 - **ARIA-vs-rendered text divergence**: computes Jaccard token divergence `D_desync(e)` between visible text and accessibility labels, blocking semantic spoofing when `D_desync > 0.70`.
-- **Spatial clickjacking raycaster**: inspects `document.elementsFromPoint(x, y)` before every click to block transparent overlays (`opacity < 0.15`) and cross-origin iframe traps.
-- **High-stakes HITL gate**: pauses irreversible financial, OAuth, or account-deletion actions (`REQUIRE_HITL`) until an operator approves them.
+- **Spatial clickjacking and blanket raycaster**: inspects `document.elementsFromPoint(x, y)` (and nested `shadowRoot` stacks) before every click to block transparent overlays (`opacity < 0.15`), multi-target blanket overlays, and cross-origin iframe traps.
+- **CUA agent adapters and HITL gate**: pauses high-stakes financial, OAuth, or account-deletion actions (`REQUIRE_HITL`) and formats sanitized observations directly for Claude Computer Use and OpenAI Operator payloads.
 
 ## Workspace layout
 
@@ -85,7 +85,8 @@ await safePage.clickTarget('#export-csv-button');
 ## CLI usage
 
 ```bash
-npx cuashield scan https://example.com --sarif cuashield.sarif --json forensic.json
+npx cuashield scan https://example.com --preset strict --sarif cuashield.sarif --json forensic.json --html audit.html
+npx cuashield audit --urls targets.txt --html batch-audit.html
 ```
 
 ## Documentation

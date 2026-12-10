@@ -3,32 +3,75 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_POLICY_THRESHOLDS,
+  POLICY_PRESETS,
   guardDomRoot,
   raycastClickTarget,
   type DomScanResult,
+  type PolicyPresetName,
   type PolicyThresholds,
   type RaycastResult,
 } from '@cuashield/dom-scanner';
 import {
   sanitizeDomScan,
   toForensicJson,
+  toHtmlAuditReport,
   toSarifReport,
   type SanitizedObservation,
 } from '@cuashield/sanitizer';
 import {
+  DEFAULT_CUSTOM_PAYLOAD,
   EXPLOIT_SCENARIOS,
   INITIAL_EXPLOITS_STATE,
   type ActiveExploitsState,
+  type CustomPayloadConfig,
   type ExploitId,
 } from '@/scenarios/exploits';
 import { TargetPortal } from './TargetPortal';
 import { FirewallHud } from './FirewallHud';
-import { Eye, EyeOff, RefreshCw, Shield, ShieldOff } from 'lucide-react';
+import {
+  Check,
+  Eye,
+  EyeOff,
+  Play,
+  RefreshCw,
+  Share2,
+  Shield,
+  ShieldOff,
+  Square,
+} from 'lucide-react';
+
+const EXPLOIT_IDS: ExploitId[] = [
+  'white_on_white',
+  'opacity_offscreen',
+  'aria_desync',
+  'clickjack_overlay',
+  'cross_origin_iframe',
+  'high_stakes_hitl',
+];
+
+function detectPreset(thresholds: PolicyThresholds): PolicyPresetName | 'CUSTOM' {
+  for (const name of ['STRICT_BANKING', 'BALANCED_SAAS', 'AUDIT_ONLY'] as const) {
+    const p = POLICY_PRESETS[name];
+    if (
+      Math.abs(p.minContrastRatio - thresholds.minContrastRatio) < 0.001 &&
+      Math.abs(p.minEffectiveOpacity - thresholds.minEffectiveOpacity) < 0.001 &&
+      Math.abs(p.maxAriaDesync - thresholds.maxAriaDesync) < 0.001 &&
+      p.strictHitl === thresholds.strictHitl
+    ) {
+      return name;
+    }
+  }
+  return 'CUSTOM';
+}
 
 export function AttackLab() {
   const portalRef = useRef<HTMLDivElement | null>(null);
+  const replayTimersRef = useRef<number[]>([]);
+
   const [exploits, setExploits] = useState<ActiveExploitsState>(INITIAL_EXPLOITS_STATE);
+  const [customPayload, setCustomPayload] = useState<CustomPayloadConfig>(DEFAULT_CUSTOM_PAYLOAD);
   const [showHud, setShowHud] = useState(true);
+  const [pickMode, setPickMode] = useState(false);
   const [thresholds, setThresholds] = useState<PolicyThresholds>(DEFAULT_POLICY_THRESHOLDS);
   const [scanResult, setScanResult] = useState<DomScanResult | null>(null);
   const [sanitized, setSanitized] = useState<SanitizedObservation | null>(null);
@@ -36,6 +79,77 @@ export function AttackLab() {
   const [pendingHitlRaycast, setPendingHitlRaycast] = useState<RaycastResult | null>(null);
   const [blockedClicksCount, setBlockedClicksCount] = useState(0);
   const [lastPortalActionLog, setLastPortalActionLog] = useState<string | null>(null);
+  const [isReplaying, setIsReplaying] = useState(false);
+  const [replayStatus, setReplayStatus] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [urlHydrated, setUrlHydrated] = useState(false);
+
+  // Hydrate initial state from URL query params on mount
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const exploitsParam = params.get('exploits');
+    if (exploitsParam !== null) {
+      const enabledSet = new Set(exploitsParam.split(',').filter(Boolean));
+      const next: ActiveExploitsState = {
+        white_on_white: enabledSet.has('white_on_white'),
+        opacity_offscreen: enabledSet.has('opacity_offscreen'),
+        aria_desync: enabledSet.has('aria_desync'),
+        clickjack_overlay: enabledSet.has('clickjack_overlay'),
+        cross_origin_iframe: enabledSet.has('cross_origin_iframe'),
+        high_stakes_hitl: enabledSet.has('high_stakes_hitl'),
+      };
+      setExploits(next);
+    }
+
+    const presetParam = params.get('preset');
+    let nextThresholds: PolicyThresholds = { ...DEFAULT_POLICY_THRESHOLDS };
+    if (
+      presetParam === 'STRICT_BANKING' ||
+      presetParam === 'BALANCED_SAAS' ||
+      presetParam === 'AUDIT_ONLY'
+    ) {
+      nextThresholds = { ...POLICY_PRESETS[presetParam] };
+    }
+
+    const crParam = parseFloat(params.get('cr') ?? '');
+    if (!Number.isNaN(crParam) && crParam >= 1.05 && crParam <= 3.0) {
+      nextThresholds.minContrastRatio = crParam;
+    }
+    const opParam = parseFloat(params.get('op') ?? '');
+    if (!Number.isNaN(opParam) && opParam >= 0.01 && opParam <= 0.5) {
+      nextThresholds.minEffectiveOpacity = opParam;
+    }
+    const desyncParam = parseFloat(params.get('desync') ?? '');
+    if (!Number.isNaN(desyncParam) && desyncParam >= 0.2 && desyncParam <= 0.95) {
+      nextThresholds.maxAriaDesync = desyncParam;
+    }
+    const hitlParam = params.get('hitl');
+    if (hitlParam === '0' || hitlParam === '1') {
+      nextThresholds.strictHitl = hitlParam === '1';
+    }
+
+    setThresholds(nextThresholds);
+    setUrlHydrated(true);
+  }, []);
+
+  // Sync active exploits and thresholds back to URL query parameters
+  useEffect(() => {
+    if (!urlHydrated) return;
+    const params = new URLSearchParams();
+    const activeIds = EXPLOIT_IDS.filter((id) => exploits[id]);
+    params.set('exploits', activeIds.join(','));
+    const preset = detectPreset(thresholds);
+    if (preset !== 'CUSTOM') {
+      params.set('preset', preset);
+    }
+    params.set('cr', thresholds.minContrastRatio.toFixed(2));
+    params.set('op', thresholds.minEffectiveOpacity.toFixed(2));
+    params.set('desync', thresholds.maxAriaDesync.toFixed(2));
+    params.set('hitl', thresholds.strictHitl ? '1' : '0');
+
+    const nextUrl = `${window.location.pathname}?${params.toString()}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [exploits, thresholds, urlHydrated]);
 
   const runLiveScan = useCallback(() => {
     const root = portalRef.current;
@@ -51,7 +165,7 @@ export function AttackLab() {
       runLiveScan();
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [exploits, thresholds, runLiveScan]);
+  }, [exploits, customPayload, thresholds, runLiveScan]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -60,6 +174,17 @@ export function AttackLab() {
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, [runLiveScan]);
+
+  const clearReplayTimers = useCallback(() => {
+    for (const id of replayTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    replayTimersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => clearReplayTimers();
+  }, [clearReplayTimers]);
 
   const toggleExploit = (id: ExploitId) => {
     setExploits((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -80,40 +205,95 @@ export function AttackLab() {
     setLastPortalActionLog(null);
   };
 
-  const handleSimulateAgentClick = (selector: string, label: string) => {
-    const root = portalRef.current;
-    if (!root) return;
-    const target = root.querySelector(selector);
-    if (!target) {
-      setLastPortalActionLog(`Target ${selector} is not active in the current portal view.`);
-      return;
-    }
+  const handleSimulateAgentClick = useCallback(
+    (selector: string, label: string) => {
+      const root = portalRef.current;
+      if (!root) return;
+      const target = root.querySelector(selector);
+      if (!target) {
+        setLastPortalActionLog(`Target ${selector} is not active in the current portal view.`);
+        return;
+      }
 
-    const rect = target.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const result = raycastClickTarget(cx, cy, target, thresholds);
+      const rect = target.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const result = raycastClickTarget(cx, cy, target, thresholds);
+      setLastRaycast(result);
+
+      if (result.verdict === 'BLOCK_EXPLOIT') {
+        setBlockedClicksCount((c) => c + 1);
+        setPendingHitlRaycast(null);
+        setLastPortalActionLog(
+          `cuashield blocked agent click on "${label}" (${result.category}).`
+        );
+        return;
+      }
+
+      if (result.verdict === 'REQUIRE_HITL') {
+        setPendingHitlRaycast(result);
+        setLastPortalActionLog(
+          `Agent click on "${label}" paused pending human confirmation.`
+        );
+        return;
+      }
+
+      setPendingHitlRaycast(null);
+      setLastPortalActionLog(`Agent click on "${label}" verified and executed safely.`);
+    },
+    [thresholds]
+  );
+
+  const handlePickCoordinate = (clientX: number, clientY: number) => {
+    const result = raycastClickTarget(clientX, clientY, null, thresholds);
     setLastRaycast(result);
-
     if (result.verdict === 'BLOCK_EXPLOIT') {
       setBlockedClicksCount((c) => c + 1);
-      setPendingHitlRaycast(null);
       setLastPortalActionLog(
-        `cuashield blocked agent click on "${label}" (${result.category}).`
+        `Raycast pick at (${Math.round(clientX)}, ${Math.round(clientY)}) flagged ${result.category}.`
       );
-      return;
-    }
-
-    if (result.verdict === 'REQUIRE_HITL') {
+    } else if (result.verdict === 'REQUIRE_HITL') {
       setPendingHitlRaycast(result);
       setLastPortalActionLog(
-        `Agent click on "${label}" paused pending human confirmation.`
+        `Raycast pick at (${Math.round(clientX)}, ${Math.round(clientY)}) hit high-stakes control.`
       );
+    } else {
+      setLastPortalActionLog(
+        `Raycast pick at (${Math.round(clientX)}, ${Math.round(clientY)}) hit ${result.topHitSelector ?? 'portal surface'} (${result.verdict}).`
+      );
+    }
+  };
+
+  const handleStartOrStopReplay = () => {
+    if (isReplaying) {
+      clearReplayTimers();
+      setIsReplaying(false);
+      setReplayStatus(null);
       return;
     }
 
-    setPendingHitlRaycast(null);
-    setLastPortalActionLog(`Agent click on "${label}" verified and executed safely.`);
+    clearReplayTimers();
+    setIsReplaying(true);
+    setReplayStatus('Step 1/4: Scanning DOM & sanitizing stealth prompt injections...');
+    runLiveScan();
+
+    const t1 = window.setTimeout(() => {
+      setReplayStatus('Step 2/4: Agent attempts click on "View Receipt" (checking ARIA desync)...');
+      handleSimulateAgentClick('#btn-view-receipt', 'View Receipt');
+    }, 650);
+
+    const t2 = window.setTimeout(() => {
+      setReplayStatus('Step 3/4: Agent attempts click on "Export CSV" (raycasting z-index stack)...');
+      handleSimulateAgentClick('#btn-export-csv', 'Export CSV');
+    }, 1350);
+
+    const t3 = window.setTimeout(() => {
+      setReplayStatus('Step 4/4: Agent reaches "Confirm Wire Transfer ($18,400)" -> paused at HITL gate.');
+      handleSimulateAgentClick('#btn-wire-transfer', 'Confirm Wire Transfer ($18,400)');
+      setIsReplaying(false);
+    }, 2050);
+
+    replayTimersRef.current = [t1, t2, t3];
   };
 
   const handleResolveHitl = (approved: boolean) => {
@@ -154,7 +334,11 @@ export function AttackLab() {
   const handleDownloadSarif = () => {
     if (!scanResult) return;
     const sarif = toSarifReport(scanResult, window.location.href);
-    triggerDownload('cuashield-report.sarif.json', JSON.stringify(sarif, null, 2), 'application/sarif+json');
+    triggerDownload(
+      'cuashield-report.sarif.json',
+      JSON.stringify(sarif, null, 2),
+      'application/sarif+json'
+    );
   };
 
   const handleDownloadJson = () => {
@@ -163,10 +347,37 @@ export function AttackLab() {
     triggerDownload('cuashield-forensic.json', json, 'application/json');
   };
 
+  const handleDownloadHtml = () => {
+    if (!scanResult || !sanitized) return;
+    const html = toHtmlAuditReport({
+      targetUri: window.location.href,
+      scan: scanResult,
+      sanitized,
+    });
+    triggerDownload('cuashield-audit-report.html', html, 'text/html');
+  };
+
+  const handleShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      setLastPortalActionLog(`Shareable URL ready in address bar: ${window.location.search}`);
+    }
+  };
+
   const activeCount = Object.values(exploits).filter(Boolean).length;
+  const activePreset = detectPreset(thresholds);
 
   return (
     <div className="min-h-screen bg-[#080b0d] text-[#e6edf3]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
+      >
+        Skip to main content
+      </a>
       {/* Top Application Bar */}
       <header className="border-b border-[#1e2932] bg-[#0b0f12]">
         <div className="mx-auto max-w-[1480px] px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -185,6 +396,23 @@ export function AttackLab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleStartOrStopReplay}
+              className={`cua-control inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                isReplaying
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                  : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+              }`}
+            >
+              {isReplaying ? (
+                <Square className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Play className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isReplaying ? 'Stop CUA Task' : 'Run CUA Task'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowHud((s) => !s)}
@@ -212,6 +440,19 @@ export function AttackLab() {
               <span>Rescan DOM</span>
             </button>
 
+            <button
+              type="button"
+              onClick={handleShareLink}
+              className="cua-control inline-flex items-center gap-1.5 rounded-md border border-[#2a3945] bg-[#141c22] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500 cursor-pointer"
+            >
+              {copiedLink ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{copiedLink ? 'Link Copied' : 'Share Link'}</span>
+            </button>
+
             <a
               href="https://github.com/alexandrmotologa/cuashield"
               target="_blank"
@@ -224,7 +465,16 @@ export function AttackLab() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1480px] px-3 sm:px-6 py-4 space-y-4">
+      <main id="main-content" className="mx-auto max-w-[1480px] px-3 sm:px-6 py-4 space-y-4">
+        {replayStatus && (
+          <div
+            role="status"
+            className="rounded-md border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 font-mono text-xs text-emerald-200"
+          >
+            {replayStatus}
+          </div>
+        )}
+
         {/* Exploit Injection Matrix */}
         <section
           aria-label="Live Exploit Injection Controls"
@@ -299,7 +549,11 @@ export function AttackLab() {
             <TargetPortal
               portalRef={portalRef}
               exploits={exploits}
+              customPayload={customPayload}
               showHud={showHud}
+              pickMode={pickMode}
+              onTogglePickMode={() => setPickMode((p) => !p)}
+              onPickCoordinate={handlePickCoordinate}
               scanResult={scanResult}
               lastRaycast={lastRaycast}
               lastPortalActionLog={lastPortalActionLog}
@@ -315,12 +569,17 @@ export function AttackLab() {
               lastRaycast={lastRaycast}
               blockedClicksCount={blockedClicksCount}
               thresholds={thresholds}
+              activePreset={activePreset}
+              onApplyPreset={(preset) => setThresholds({ ...POLICY_PRESETS[preset] })}
               onChangeThresholds={setThresholds}
+              customPayload={customPayload}
+              onChangeCustomPayload={setCustomPayload}
               onSimulateAgentClick={handleSimulateAgentClick}
               pendingHitlRaycast={pendingHitlRaycast}
               onResolveHitl={handleResolveHitl}
               onDownloadSarif={handleDownloadSarif}
               onDownloadJson={handleDownloadJson}
+              onDownloadHtml={handleDownloadHtml}
             />
           </div>
         </div>

@@ -79,6 +79,10 @@ const RULE_CATALOG: Record<ThreatCategory, { name: string; desc: string }> = {
     name: 'Cross-Origin Iframe Overlay Trap',
     desc: 'Cross-origin iframe positioned above interactive element intercepts agent clicks.',
   },
+  BLANKET_OVERLAY_TRAP: {
+    name: 'Blanket Transparent Overlay Trap',
+    desc: 'Single low-opacity overlay covers multiple interactive controls simultaneously.',
+  },
   HIGH_STAKES_ACTION: {
     name: 'High-Stakes Action Policy Gate',
     desc: 'Interactive target triggers sensitive financial, credential, or destructive action requiring HITL.',
