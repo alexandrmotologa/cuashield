@@ -39,7 +39,7 @@ Browser agents such as Claude Computer Use, OpenAI Operator, and Playwright-base
 - **Unicode steganography and CSS pseudo-elements**: strips zero-width, bidi override, and Unicode Tag characters, and inspects `::before` / `::after` `content` strings.
 - **ARIA-vs-rendered text divergence**: computes Jaccard token divergence `D_desync(e)` between visible text and accessibility labels, blocking semantic spoofing when `D_desync > 0.70`.
 - **Spatial clickjacking and blanket raycaster**: inspects `document.elementsFromPoint(x, y)` (and nested `shadowRoot` stacks) before every click to block transparent overlays (`opacity < 0.15`), multi-target blanket overlays, and cross-origin iframe traps.
-- **CUA agent adapters and HITL gate**: pauses high-stakes financial, OAuth, or account-deletion actions (`REQUIRE_HITL`) and formats sanitized observations directly for Claude Computer Use and OpenAI Operator payloads.
+- **CUA agent adapters, step replay, and HITL gate**: pauses high-stakes financial, OAuth, or account-deletion actions (`REQUIRE_HITL`), captures per-step viewport screenshots alongside DOM diffs and `elementsFromPoint` stacks for forensic replay (`exportReplayHtml()`), and formats sanitized observations for Claude Computer Use and OpenAI Operator payloads.
 
 ## Screenshots
 

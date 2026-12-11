@@ -11,6 +11,7 @@ import {
 import {
   formatForClaudeComputerUse,
   formatForOpenAICua,
+  type ReplayStep,
   type SanitizedObservation,
 } from '@cuashield/sanitizer';
 import type { CustomPayloadConfig } from '@/scenarios/exploits';
@@ -21,9 +22,11 @@ import {
   FileCode2,
   FileJson,
   FlaskConical,
+  History,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 
@@ -31,6 +34,10 @@ interface FirewallHudProps {
   scanResult: DomScanResult | null;
   sanitized: SanitizedObservation | null;
   lastRaycast: RaycastResult | null;
+  replayTrace: ReplayStep[];
+  onClearReplayTrace: () => void;
+  onDownloadReplayHtml: () => void;
+  onDownloadReplayJson: () => void;
   blockedClicksCount: number;
   thresholds: PolicyThresholds;
   activePreset: PolicyPresetName | 'CUSTOM';
@@ -46,7 +53,7 @@ interface FirewallHudProps {
   onDownloadHtml: () => void;
 }
 
-type HudTab = 'diff' | 'findings' | 'raycast' | 'policy' | 'custom';
+type HudTab = 'diff' | 'findings' | 'raycast' | 'replay' | 'policy' | 'custom';
 type DiffViewMode = 'nodes' | 'claude' | 'openai';
 
 function verdictBadgeClasses(verdict: string): string {
@@ -66,6 +73,10 @@ export function FirewallHud({
   scanResult,
   sanitized,
   lastRaycast,
+  replayTrace,
+  onClearReplayTrace,
+  onDownloadReplayHtml,
+  onDownloadReplayJson,
   blockedClicksCount,
   thresholds,
   activePreset,
@@ -83,6 +94,14 @@ export function FirewallHud({
   const [activeTab, setActiveTab] = useState<HudTab>('diff');
   const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>('nodes');
   const [diffFilterOnlyChanged, setDiffFilterOnlyChanged] = useState(true);
+  const [selectedReplayIndex, setSelectedReplayIndex] = useState<number>(0);
+
+  const clampedReplayIdx =
+    replayTrace.length === 0
+      ? -1
+      : Math.min(selectedReplayIndex, replayTrace.length - 1);
+  const selectedReplayStep =
+    clampedReplayIdx >= 0 ? replayTrace[clampedReplayIdx] : null;
 
   const diffLines = sanitized?.diffLines ?? [];
   const visibleDiffLines = diffFilterOnlyChanged
@@ -244,6 +263,7 @@ export function FirewallHud({
             { id: 'diff', label: 'Raw vs. Sanitized Diff' },
             { id: 'findings', label: `Findings (${scanResult?.findings.length ?? 0})` },
             { id: 'raycast', label: 'Raycast Stack' },
+            { id: 'replay', label: `Replay (${replayTrace.length})` },
             { id: 'policy', label: 'Policy & SARIF' },
             { id: 'custom', label: 'Custom Lab' },
           ] as const
@@ -481,6 +501,165 @@ export function FirewallHud({
                     </div>
                   ))}
                 </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'replay' && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                <History className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>Forensic Step Replay ({replayTrace.length})</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onDownloadReplayHtml}
+                  disabled={replayTrace.length === 0}
+                  className="cua-control inline-flex items-center gap-1 rounded border border-[#2a3945] bg-[#141c22] px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:border-emerald-500/60 disabled:opacity-40 cursor-pointer"
+                >
+                  <FileCode2 className="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span>Export Replay HTML</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onDownloadReplayJson}
+                  disabled={replayTrace.length === 0}
+                  className="cua-control inline-flex items-center gap-1 rounded border border-[#2a3945] bg-[#141c22] px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:border-emerald-500/60 disabled:opacity-40 cursor-pointer"
+                >
+                  <FileJson className="w-3 h-3 text-sky-400 shrink-0" aria-hidden="true" />
+                  <span>Export Replay JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearReplayTrace();
+                    setSelectedReplayIndex(0);
+                  }}
+                  disabled={replayTrace.length === 0}
+                  className="cua-control inline-flex items-center gap-1 rounded border border-[#2a3945] bg-[#141c22] px-2 py-1 text-[11px] font-medium text-slate-300 hover:text-red-300 disabled:opacity-40 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            </div>
+
+            {replayTrace.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4 text-center">
+                Run the CUA Task or simulate clicks to record step-by-step page states for replay.
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-1.5">
+                  {replayTrace.map((step, idx) => {
+                    const isSelected = idx === clampedReplayIdx;
+                    return (
+                      <button
+                        key={`${step.stepIndex}-${step.timestamp}`}
+                        type="button"
+                        onClick={() => setSelectedReplayIndex(idx)}
+                        className={`cua-control inline-flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] cursor-pointer ${
+                          isSelected
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                            : 'border-[#1e2932] bg-[#0a0f13] text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <span>#{step.stepIndex}</span>
+                        <span>{step.action}</span>
+                        <span className="opacity-75">[{step.verdict}]</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedReplayStep && (
+                  <div className="rounded border border-[#1e2932] bg-[#0a0f13] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-slate-100">
+                        Step #{selectedReplayStep.stepIndex} · {selectedReplayStep.action}
+                      </span>
+                      <span
+                        className={`cua-control rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClasses(
+                          selectedReplayStep.verdict
+                        )}`}
+                      >
+                        {selectedReplayStep.verdict}
+                      </span>
+                    </div>
+                    <p className="text-slate-300 leading-relaxed">{selectedReplayStep.reason}</p>
+
+                    {selectedReplayStep.spatialSnapshot && (
+                      <div className="rounded border border-[#1e2932] bg-white p-1.5">
+                        <svg
+                          viewBox={`0 0 ${Math.max(200, Math.round(selectedReplayStep.spatialSnapshot.width))} ${Math.max(160, Math.round(selectedReplayStep.spatialSnapshot.height))}`}
+                          className="w-full max-h-48 block"
+                          role="img"
+                          aria-label={`Spatial evidence map for step ${selectedReplayStep.stepIndex}`}
+                        >
+                          {selectedReplayStep.spatialSnapshot.boxes.map((b, bi) => {
+                            const stroke =
+                              b.verdict === 'BLOCK_EXPLOIT'
+                                ? '#ef4444'
+                                : b.verdict === 'SANITIZE'
+                                  ? '#f97316'
+                                  : b.verdict === 'REQUIRE_HITL'
+                                    ? '#f59e0b'
+                                    : '#10b981';
+                            return (
+                              <g key={`${b.label}-${bi}`}>
+                                <rect
+                                  x={Math.round(b.left)}
+                                  y={Math.round(b.top)}
+                                  width={Math.max(12, Math.round(b.width))}
+                                  height={Math.max(12, Math.round(b.height))}
+                                  fill={stroke}
+                                  fillOpacity={0.14}
+                                  stroke={stroke}
+                                  strokeWidth={2}
+                                  rx={3}
+                                />
+                                <text
+                                  x={Math.round(b.left + 4)}
+                                  y={Math.max(12, Math.round(b.top - 4))}
+                                  fill={stroke}
+                                  fontFamily="ui-monospace, monospace"
+                                  fontSize={11}
+                                  fontWeight={700}
+                                >
+                                  {b.label}
+                                </text>
+                              </g>
+                            );
+                          })}
+                          {selectedReplayStep.spatialSnapshot.crosshair && (
+                            <circle
+                              cx={Math.round(selectedReplayStep.spatialSnapshot.crosshair.left)}
+                              cy={Math.round(selectedReplayStep.spatialSnapshot.crosshair.top)}
+                              r={10}
+                              fill="rgba(239,68,68,0.25)"
+                              stroke="#ef4444"
+                              strokeWidth={2}
+                            />
+                          )}
+                        </svg>
+                      </div>
+                    )}
+
+                    {selectedReplayStep.raycastStack && selectedReplayStep.raycastStack.length > 0 && (
+                      <div className="font-mono text-[11px] text-slate-400 space-y-1">
+                        <p className="text-slate-300 font-semibold">Recorded elementsFromPoint stack:</p>
+                        {selectedReplayStep.raycastStack.slice(0, 4).map((el, si) => (
+                          <div key={`${el.selector}-${si}`}>
+                            #{si + 1} {el.selector} (z={el.zIndex}, α_eff={el.effectiveOpacity})
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>

@@ -15,7 +15,11 @@ import {
   sanitizeDomScan,
   toForensicJson,
   toHtmlAuditReport,
+  toReplayBundleJson,
+  toReplayHtmlReport,
   toSarifReport,
+  type ReplaySpatialSnapshot,
+  type ReplayStep,
   type SanitizedObservation,
 } from '@cuashield/sanitizer';
 import {
@@ -81,8 +85,76 @@ export function AttackLab() {
   const [lastPortalActionLog, setLastPortalActionLog] = useState<string | null>(null);
   const [isReplaying, setIsReplaying] = useState(false);
   const [replayStatus, setReplayStatus] = useState<string | null>(null);
+  const [replayTrace, setReplayTrace] = useState<ReplayStep[]>([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [urlHydrated, setUrlHydrated] = useState(false);
+  const latestScanRef = useRef<{ scan: DomScanResult; sanitized: SanitizedObservation } | null>(null);
+
+  const buildSpatialSnapshot = useCallback(
+    (scan: DomScanResult | null, ray?: RaycastResult | null): ReplaySpatialSnapshot | undefined => {
+      const root = portalRef.current;
+      if (!root) return undefined;
+      const portalRect = root.getBoundingClientRect();
+      const boxes = (scan?.findings ?? [])
+        .filter(
+          (f) =>
+            f.relativeBox &&
+            f.relativeBox.width > 0 &&
+            f.relativeBox.height > 0 &&
+            f.category !== 'OFFSCREEN_HIDDEN' &&
+            f.relativeBox.right > 0 &&
+            f.relativeBox.bottom > 0 &&
+            f.relativeBox.left < portalRect.width
+        )
+        .map((f) => ({
+          left: Math.max(0, f.relativeBox!.left),
+          top: Math.max(0, f.relativeBox!.top),
+          width: f.relativeBox!.width,
+          height: f.relativeBox!.height,
+          verdict: f.verdict,
+          label: `${f.verdict} · ${f.category}`,
+        }));
+
+      let crosshair: { left: number; top: number } | undefined;
+      if (ray) {
+        const left = ray.x - portalRect.left;
+        const top = ray.y - portalRect.top;
+        if (left >= 0 && top >= 0 && left <= portalRect.width && top <= portalRect.height) {
+          crosshair = { left, top };
+        }
+      }
+
+      return {
+        width: portalRect.width,
+        height: portalRect.height,
+        boxes,
+        crosshair,
+      };
+    },
+    []
+  );
+
+  const appendReplayStep = useCallback(
+    (
+      partial: Omit<ReplayStep, 'stepIndex' | 'timestamp' | 'url' | 'spatialSnapshot'>,
+      scanOverride?: DomScanResult | null,
+      rayOverride?: RaycastResult | null
+    ) => {
+      const activeScan = scanOverride ?? latestScanRef.current?.scan ?? null;
+      const spatialSnapshot = buildSpatialSnapshot(activeScan, rayOverride);
+      setReplayTrace((prev) => {
+        const next: ReplayStep = {
+          ...partial,
+          stepIndex: prev.length + 1,
+          timestamp: new Date().toISOString(),
+          url: window.location.href,
+          spatialSnapshot,
+        };
+        return [...prev.slice(-39), next];
+      });
+    },
+    [buildSpatialSnapshot]
+  );
 
   // Hydrate initial state from URL query params on mount
   useEffect(() => {
@@ -151,14 +223,43 @@ export function AttackLab() {
     window.history.replaceState(null, '', nextUrl);
   }, [exploits, thresholds, urlHydrated]);
 
-  const runLiveScan = useCallback(() => {
-    const root = portalRef.current;
-    if (!root) return;
-    const scan = guardDomRoot(root, thresholds);
-    const san = sanitizeDomScan(scan, { mode: 'strip' });
-    setScanResult(scan);
-    setSanitized(san);
-  }, [thresholds]);
+  const runLiveScan = useCallback(
+    (recordStep = false) => {
+      const root = portalRef.current;
+      if (!root) return null;
+      const scan = guardDomRoot(root, thresholds);
+      const san = sanitizeDomScan(scan, { mode: 'strip' });
+      latestScanRef.current = { scan, sanitized: san };
+      setScanResult(scan);
+      setSanitized(san);
+
+      if (recordStep) {
+        appendReplayStep(
+          {
+            action: 'scan',
+            verdict: scan.verdict,
+            reason: `Scanned ${scan.scannedNodes} nodes (${scan.findings.length} findings) in ${scan.scanTimeMs}ms`,
+            scanSummary: {
+              scanTimeMs: scan.scanTimeMs,
+              scannedNodes: scan.scannedNodes,
+              findingsCount: scan.findings.length,
+              strippedCount: san.strippedCount,
+              sanitizedAriaCount: san.sanitizedAriaCount,
+              blockedCount: san.blockedCount,
+              hitlCount: san.hitlCount,
+            },
+            findings: scan.findings,
+            diffLines: san.diffLines,
+          },
+          scan,
+          null
+        );
+      }
+
+      return { scan, sanitized: san };
+    },
+    [thresholds, appendReplayStep]
+  );
 
   useEffect(() => {
     const frameId = window.requestAnimationFrame(() => {
@@ -237,21 +338,33 @@ export function AttackLab() {
         setLastPortalActionLog(
           `cuashield blocked agent click on "${label}" (${result.category}).`
         );
-        return;
-      }
-
-      if (result.verdict === 'REQUIRE_HITL') {
+      } else if (result.verdict === 'REQUIRE_HITL') {
         setPendingHitlRaycast(result);
         setLastPortalActionLog(
           `Agent click on "${label}" paused pending human confirmation.`
         );
-        return;
+      } else {
+        setPendingHitlRaycast(null);
+        setLastPortalActionLog(`Agent click on "${label}" verified and executed safely.`);
       }
 
-      setPendingHitlRaycast(null);
-      setLastPortalActionLog(`Agent click on "${label}" verified and executed safely.`);
+      appendReplayStep(
+        {
+          action: 'clickTarget',
+          verdict: result.verdict,
+          reason: result.reason,
+          coordinates: { x: cx, y: cy },
+          expectedSelector: result.expectedSelector,
+          topHitSelector: result.topHitSelector,
+          raycastStack: result.stack,
+          findings: latestScanRef.current?.scan.findings,
+          diffLines: latestScanRef.current?.sanitized.diffLines,
+        },
+        latestScanRef.current?.scan,
+        result
+      );
     },
-    [thresholds]
+    [thresholds, appendReplayStep]
   );
 
   const handlePickCoordinate = (clientX: number, clientY: number) => {
@@ -272,6 +385,20 @@ export function AttackLab() {
         `Raycast pick at (${Math.round(clientX)}, ${Math.round(clientY)}) hit ${result.topHitSelector ?? 'portal surface'} (${result.verdict}).`
       );
     }
+
+    appendReplayStep(
+      {
+        action: 'click',
+        verdict: result.verdict,
+        reason: result.reason,
+        coordinates: { x: clientX, y: clientY },
+        expectedSelector: result.expectedSelector,
+        topHitSelector: result.topHitSelector,
+        raycastStack: result.stack,
+      },
+      latestScanRef.current?.scan,
+      result
+    );
   };
 
   const handleStartOrStopReplay = () => {
@@ -285,7 +412,7 @@ export function AttackLab() {
     clearReplayTimers();
     setIsReplaying(true);
     setReplayStatus('Step 1/4: Scanning DOM & sanitizing stealth prompt injections...');
-    runLiveScan();
+    runLiveScan(true);
 
     const t1 = window.setTimeout(() => {
       setReplayStatus('Step 2/4: Agent attempts click on "View Receipt" (checking ARIA desync)...');
@@ -367,6 +494,16 @@ export function AttackLab() {
     triggerDownload('cuashield-audit-report.html', html, 'text/html');
   };
 
+  const handleDownloadReplayHtml = () => {
+    if (replayTrace.length === 0) return;
+    triggerDownload('cuashield-replay.html', toReplayHtmlReport(replayTrace), 'text/html');
+  };
+
+  const handleDownloadReplayJson = () => {
+    if (replayTrace.length === 0) return;
+    triggerDownload('cuashield-replay.json', toReplayBundleJson(replayTrace), 'application/json');
+  };
+
   const handleShareLink = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -443,7 +580,7 @@ export function AttackLab() {
 
             <button
               type="button"
-              onClick={runLiveScan}
+              onClick={() => runLiveScan(true)}
               className="cua-control inline-flex items-center gap-1.5 rounded-md border border-[#2a3945] bg-[#141c22] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/50 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -577,6 +714,10 @@ export function AttackLab() {
               scanResult={scanResult}
               sanitized={sanitized}
               lastRaycast={lastRaycast}
+              replayTrace={replayTrace}
+              onClearReplayTrace={() => setReplayTrace([])}
+              onDownloadReplayHtml={handleDownloadReplayHtml}
+              onDownloadReplayJson={handleDownloadReplayJson}
               blockedClicksCount={blockedClicksCount}
               thresholds={thresholds}
               activePreset={activePreset}

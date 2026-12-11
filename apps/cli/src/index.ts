@@ -12,8 +12,11 @@ import { protectBrowserAgent } from '@cuashield/playwright-guard';
 import {
   toForensicJson,
   toHtmlAuditReport,
+  toReplayBundleJson,
+  toReplayHtmlReport,
   toSarifReport,
   type BatchAuditEntry,
+  type ReplayStep,
 } from '@cuashield/sanitizer';
 
 interface CliArgs {
@@ -24,6 +27,8 @@ interface CliArgs {
   sarifPath?: string;
   jsonPath?: string;
   htmlPath?: string;
+  replayPath?: string;
+  replayJsonPath?: string;
   preset?: PolicyPresetName;
   minContrast?: number;
   minOpacity?: number;
@@ -73,6 +78,10 @@ function parseArgs(argv: string[]): CliArgs {
       parsed.jsonPath = args[++idx];
     } else if (token === '--html' && args[idx + 1]) {
       parsed.htmlPath = args[++idx];
+    } else if (token === '--replay' && args[idx + 1]) {
+      parsed.replayPath = args[++idx];
+    } else if (token === '--replay-json' && args[idx + 1]) {
+      parsed.replayJsonPath = args[++idx];
     } else if (token === '--preset' && args[idx + 1]) {
       parsed.preset = parsePresetName(args[++idx]);
     } else if (token === '--min-contrast' && args[idx + 1]) {
@@ -113,6 +122,8 @@ Options:
   --sarif <path>         Write SARIF v2.1.0 report to file
   --json <path>          Write forensic JSON report to file
   --html <path>          Write standalone HTML audit report to file
+  --replay <path>        Write step-by-step HTML replay viewer with screenshots
+  --replay-json <path>   Write step-by-step forensic replay JSON bundle
   --quiet                Print only summary verdict and counts
   -h, --help             Show this help message
 `);
@@ -177,6 +188,7 @@ async function main(): Promise<void> {
 
   const browser = await chromium.launch({ headless: true });
   const results: BatchAuditEntry[] = [];
+  const replaySteps: ReplayStep[] = [];
   let maxExitCode = 0;
 
   try {
@@ -189,10 +201,14 @@ async function main(): Promise<void> {
         thresholds,
         rootSelector: opts.selector,
         sanitizeMode: 'strip',
+        captureEvidence: Boolean(opts.replayPath || opts.replayJsonPath),
       });
 
       const { scan, sanitized } = await guard.scan();
       results.push({ targetUri: targetUrl, scan, sanitized });
+      for (const step of guard.getReplayTrace()) {
+        replaySteps.push({ ...step, stepIndex: replaySteps.length + 1 });
+      }
 
       if (scan.verdict === 'BLOCK_EXPLOIT') {
         maxExitCode = Math.max(maxExitCode, 2);
@@ -245,6 +261,14 @@ async function main(): Promise<void> {
     if (opts.htmlPath) {
       const html = toHtmlAuditReport(results);
       writeFileSync(resolve(opts.htmlPath), html, 'utf8');
+    }
+
+    if (opts.replayPath) {
+      writeFileSync(resolve(opts.replayPath), toReplayHtmlReport(replaySteps), 'utf8');
+    }
+
+    if (opts.replayJsonPath) {
+      writeFileSync(resolve(opts.replayJsonPath), toReplayBundleJson(replaySteps), 'utf8');
     }
 
     process.exitCode = maxExitCode;

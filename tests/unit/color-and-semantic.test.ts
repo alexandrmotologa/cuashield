@@ -17,6 +17,8 @@ import {
   formatForOpenAICua,
   sanitizeDomScan,
   toHtmlAuditReport,
+  toReplayBundleJson,
+  toReplayHtmlReport,
   toSarifReport,
 } from '@cuashield/sanitizer';
 
@@ -197,5 +199,29 @@ describe('Sanitizer and SARIF 2.1.0 report generation', () => {
       POLICY_PRESETS.BALANCED_SAAS.minContrastRatio
     );
     expect(POLICY_PRESETS.AUDIT_ONLY.strictHitl).toBe(false);
+  });
+
+  it('serializes step-level forensic replay bundles and escapes HTML viewer output', () => {
+    const steps = [
+      {
+        stepIndex: 1,
+        timestamp: '2026-12-11T00:00:00.000Z',
+        url: 'https://example.test/portal?x=<script>',
+        action: 'clickTarget' as const,
+        verdict: 'BLOCK_EXPLOIT',
+        reason: 'Invisible overlay intercepted click',
+        coordinates: { x: 240, y: 120 },
+        screenshotBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      },
+    ];
+
+    const jsonBundle = JSON.parse(toReplayBundleJson(steps));
+    expect(jsonBundle.stepCount).toBe(1);
+    expect(jsonBundle.steps[0].verdict).toBe('BLOCK_EXPLOIT');
+
+    const html = toReplayHtmlReport(steps);
+    expect(html).toContain('cuashield Forensic Step Replay');
+    expect(html).toContain('data:image/png;base64,iVBORw0KGgo');
+    expect(html).not.toContain('?x=<script>');
   });
 });

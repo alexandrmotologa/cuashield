@@ -10,7 +10,10 @@ import {
 import {
   sanitizeDomScan,
   toForensicJson,
+  toReplayBundleJson,
+  toReplayHtmlReport,
   toSarifReport,
+  type ReplayStep,
   type SanitizedObservation,
   type SanitizeOptions,
   type SarifLog,
@@ -33,6 +36,7 @@ export interface PlaywrightPageLike {
   title(): Promise<string>;
   evaluate<R, Arg = unknown>(pageFunction: ((arg: Arg) => R) | string, arg?: Arg): Promise<R>;
   locator(selector: string): PlaywrightLocatorLike;
+  screenshot?: (options?: { type?: 'png' | 'jpeg'; fullPage?: boolean }) => Promise<Buffer>;
   mouse: {
     click(x: number, y: number, options?: { button?: 'left' | 'right' | 'middle'; clickCount?: number; delay?: number }): Promise<void>;
   };
@@ -42,6 +46,8 @@ export interface GuardPolicy {
   thresholds?: Partial<PolicyThresholds>;
   sanitizeMode?: SanitizeOptions['mode'];
   rootSelector?: string;
+  /** Capture per-step viewport PNG screenshot + DOM/raycast replay state (default: true) */
+  captureEvidence?: boolean;
   onHitlConfirm?: (raycast: RaycastResult) => Promise<boolean> | boolean;
   onSecurityAlert?: (event: { type: 'finding' | 'raycast'; payload: ScanFinding | RaycastResult }) => void;
 }
@@ -101,9 +107,12 @@ export interface ProtectedBrowserAgent<TPage extends PlaywrightPageLike = Playwr
     click(x: number, y: number, options?: MouseClickOptions): Promise<RaycastResult>;
   };
   getAuditLog(): AuditEntry[];
+  getReplayTrace(): ReplayStep[];
   getLastScan(): { scan: DomScanResult; sanitized: SanitizedObservation } | null;
   exportSarif(): SarifLog | null;
   exportForensicJson(): string | null;
+  exportReplayBundle(): string;
+  exportReplayHtml(): string;
 }
 
 /**
@@ -118,8 +127,20 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
     ...policy.thresholds,
   };
   const sanitizeMode = policy.sanitizeMode ?? 'strip';
+  const captureEvidence = policy.captureEvidence ?? true;
   const auditLog: AuditEntry[] = [];
+  const replayTrace: ReplayStep[] = [];
   let lastScan: { scan: DomScanResult; sanitized: SanitizedObservation } | null = null;
+
+  const tryCaptureScreenshot = async (): Promise<string | undefined> => {
+    if (!captureEvidence || typeof page.screenshot !== 'function') return undefined;
+    try {
+      const buf = await page.screenshot({ type: 'png', fullPage: false });
+      return buf.toString('base64');
+    } catch {
+      return undefined;
+    }
+  };
 
   const ensureProbeInjected = async (): Promise<void> => {
     const alreadyLoaded = await page.evaluate(() => {
@@ -160,12 +181,36 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
       }
     }
 
+    const timestamp = new Date().toISOString();
+    const screenshotBase64 = await tryCaptureScreenshot();
+
     auditLog.push({
-      timestamp: new Date().toISOString(),
+      timestamp,
       url: page.url(),
       action: 'scan',
       verdict: rawScan.verdict,
       details: `Scanned ${rawScan.scannedNodes} nodes (${rawScan.findings.length} findings) in ${rawScan.scanTimeMs}ms`,
+    });
+
+    replayTrace.push({
+      stepIndex: replayTrace.length + 1,
+      timestamp,
+      url: page.url(),
+      action: 'scan',
+      verdict: rawScan.verdict,
+      reason: `Scanned ${rawScan.scannedNodes} nodes (${rawScan.findings.length} findings) in ${rawScan.scanTimeMs}ms`,
+      screenshotBase64,
+      scanSummary: {
+        scanTimeMs: rawScan.scanTimeMs,
+        scannedNodes: rawScan.scannedNodes,
+        findingsCount: rawScan.findings.length,
+        strippedCount: sanitized.strippedCount,
+        sanitizedAriaCount: sanitized.sanitizedAriaCount,
+        blockedCount: sanitized.blockedCount,
+        hitlCount: sanitized.hitlCount,
+      },
+      findings: rawScan.findings,
+      diffLines: sanitized.diffLines,
     });
 
     return lastScan;
@@ -201,17 +246,37 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
     );
   };
 
-  const guardedClick = async (x: number, y: number, options?: MouseClickOptions): Promise<RaycastResult> => {
+  const guardedClick = async (
+    x: number,
+    y: number,
+    options?: MouseClickOptions,
+    actionKind: 'click' | 'clickTarget' = 'click'
+  ): Promise<RaycastResult> => {
     const check = await raycast(x, y, options?.expectedSelector);
+    const timestamp = new Date().toISOString();
+    const screenshotBase64 = await tryCaptureScreenshot();
 
     if (check.verdict === 'BLOCK_EXPLOIT') {
       policy.onSecurityAlert?.({ type: 'raycast', payload: check });
       auditLog.push({
-        timestamp: new Date().toISOString(),
+        timestamp,
         url: page.url(),
-        action: 'click',
+        action: actionKind,
         verdict: check.verdict,
         details: `Blocked click at (${x}, ${y}): ${check.reason}`,
+      });
+      replayTrace.push({
+        stepIndex: replayTrace.length + 1,
+        timestamp,
+        url: page.url(),
+        action: actionKind,
+        verdict: check.verdict,
+        reason: check.reason,
+        coordinates: { x, y },
+        expectedSelector: check.expectedSelector,
+        topHitSelector: check.topHitSelector,
+        screenshotBase64,
+        raycastStack: check.stack,
       });
       throw new CuaShieldBlockedError(check);
     }
@@ -219,23 +284,50 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
     if (check.verdict === 'REQUIRE_HITL') {
       policy.onSecurityAlert?.({ type: 'raycast', payload: check });
       const approved = policy.onHitlConfirm ? await policy.onHitlConfirm(check) : false;
+      const hitlVerdict = approved ? 'ALLOW_HITL' : 'DENY_HITL';
       auditLog.push({
-        timestamp: new Date().toISOString(),
+        timestamp,
         url: page.url(),
-        action: 'click',
-        verdict: approved ? 'ALLOW_HITL' : 'DENY_HITL',
+        action: actionKind,
+        verdict: hitlVerdict,
         details: `${approved ? 'Approved' : 'Denied'} HITL action at (${x}, ${y}): ${check.reason}`,
+      });
+      replayTrace.push({
+        stepIndex: replayTrace.length + 1,
+        timestamp,
+        url: page.url(),
+        action: actionKind,
+        verdict: hitlVerdict,
+        reason: check.reason,
+        coordinates: { x, y },
+        expectedSelector: check.expectedSelector,
+        topHitSelector: check.topHitSelector,
+        screenshotBase64,
+        raycastStack: check.stack,
       });
       if (!approved) {
         throw new CuaShieldHitlDeniedError(check);
       }
     } else {
       auditLog.push({
-        timestamp: new Date().toISOString(),
+        timestamp,
         url: page.url(),
-        action: 'click',
+        action: actionKind,
         verdict: check.verdict,
         details: `Allowed click at (${x}, ${y}) -> ${check.topHitSelector ?? 'unknown'}`,
+      });
+      replayTrace.push({
+        stepIndex: replayTrace.length + 1,
+        timestamp,
+        url: page.url(),
+        action: actionKind,
+        verdict: check.verdict,
+        reason: check.reason,
+        coordinates: { x, y },
+        expectedSelector: check.expectedSelector,
+        topHitSelector: check.topHitSelector,
+        screenshotBase64,
+        raycastStack: check.stack,
       });
     }
 
@@ -258,7 +350,7 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
     }
     const cx = box.x + box.width / 2;
     const cy = box.y + box.height / 2;
-    return guardedClick(cx, cy, { ...options, expectedSelector: selector });
+    return guardedClick(cx, cy, { ...options, expectedSelector: selector }, 'clickTarget');
   };
 
   return {
@@ -270,12 +362,15 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
     raycast,
     clickTarget,
     mouse: {
-      click: guardedClick,
+      click: (x, y, options) => guardedClick(x, y, options, 'click'),
     },
     getAuditLog: () => [...auditLog],
+    getReplayTrace: () => [...replayTrace],
     getLastScan: () => lastScan,
     exportSarif: () => (lastScan ? toSarifReport(lastScan.scan, page.url()) : null),
     exportForensicJson: () =>
       lastScan ? toForensicJson(lastScan.scan, lastScan.sanitized, page.url()) : null,
+    exportReplayBundle: () => toReplayBundleJson(replayTrace),
+    exportReplayHtml: () => toReplayHtmlReport(replayTrace),
   };
 }
