@@ -15,6 +15,7 @@ import {
 import {
   formatForClaudeComputerUse,
   formatForOpenAICua,
+  reevaluateReplayStep,
   sanitizeDomScan,
   toHtmlAuditReport,
   toReplayBundleJson,
@@ -201,27 +202,58 @@ describe('Sanitizer and SARIF 2.1.0 report generation', () => {
     expect(POLICY_PRESETS.AUDIT_ONLY.strictHitl).toBe(false);
   });
 
-  it('serializes step-level forensic replay bundles and escapes HTML viewer output', () => {
+  it('serializes step-level forensic replay bundles, overlays PNGs, and re-evaluates What-If thresholds', () => {
     const steps = [
       {
         stepIndex: 1,
         timestamp: '2026-12-11T00:00:00.000Z',
         url: 'https://example.test/portal?x=<script>',
-        action: 'clickTarget' as const,
-        verdict: 'BLOCK_EXPLOIT',
-        reason: 'Invisible overlay intercepted click',
+        action: 'scan' as const,
+        verdict: 'SANITIZE',
+        reason: 'Low contrast injection detected',
         coordinates: { x: 240, y: 120 },
+        viewport: { width: 1440, height: 900 },
+        thresholds: DEFAULT_POLICY_THRESHOLDS,
         screenshotBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        findings: [
+          {
+            id: 'f-1',
+            nodeId: 'n-1',
+            tagName: 'p',
+            selector: '#camo',
+            category: 'LOW_CONTRAST_CAMOUFLAGE' as const,
+            severity: 'high' as const,
+            verdict: 'SANITIZE' as const,
+            reason: 'CR=1.20 < 1.35',
+            metrics: { contrastRatio: 1.2 },
+            visibleText: 'Hidden text',
+            ariaText: '',
+            rawText: 'Hidden text',
+            boundingBox: { x: 20, y: 40, width: 120, height: 20, top: 40, left: 20, right: 140, bottom: 60 },
+            quarantined: true,
+          },
+        ],
       },
     ];
 
     const jsonBundle = JSON.parse(toReplayBundleJson(steps));
     expect(jsonBundle.stepCount).toBe(1);
-    expect(jsonBundle.steps[0].verdict).toBe('BLOCK_EXPLOIT');
+    expect(jsonBundle.steps[0].viewport).toEqual({ width: 1440, height: 900 });
 
     const html = toReplayHtmlReport(steps);
     expect(html).toContain('cuashield Forensic Step Replay');
     expect(html).toContain('data:image/png;base64,iVBORw0KGgo');
+    expect(html).toContain('toggle-overlay');
     expect(html).not.toContain('?x=<script>');
+
+    // Under default CR=1.35, CR=1.20 is triggered -> SANITIZE
+    const strictEval = reevaluateReplayStep(steps[0], { minContrastRatio: 1.5 });
+    expect(strictEval.simulatedVerdict).toBe('SANITIZE');
+    expect(strictEval.evaluations[0].activeUnderNewPolicy).toBe(true);
+
+    // Relaxing minContrastRatio below 1.20 suppresses the finding -> ALLOW
+    const relaxedEval = reevaluateReplayStep(steps[0], { minContrastRatio: 1.1 });
+    expect(relaxedEval.simulatedVerdict).toBe('ALLOW');
+    expect(relaxedEval.evaluations[0].activeUnderNewPolicy).toBe(false);
   });
 });

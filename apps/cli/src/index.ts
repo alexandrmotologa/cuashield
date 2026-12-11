@@ -29,6 +29,7 @@ interface CliArgs {
   htmlPath?: string;
   replayPath?: string;
   replayJsonPath?: string;
+  maskSelectors?: string[];
   preset?: PolicyPresetName;
   minContrast?: number;
   minOpacity?: number;
@@ -82,6 +83,11 @@ function parseArgs(argv: string[]): CliArgs {
       parsed.replayPath = args[++idx];
     } else if (token === '--replay-json' && args[idx + 1]) {
       parsed.replayJsonPath = args[++idx];
+    } else if (token === '--mask' && args[idx + 1]) {
+      parsed.maskSelectors = args[++idx]
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
     } else if (token === '--preset' && args[idx + 1]) {
       parsed.preset = parsePresetName(args[++idx]);
     } else if (token === '--min-contrast' && args[idx + 1]) {
@@ -124,6 +130,7 @@ Options:
   --html <path>          Write standalone HTML audit report to file
   --replay <path>        Write step-by-step HTML replay viewer with screenshots
   --replay-json <path>   Write step-by-step forensic replay JSON bundle
+  --mask <selectors>     Comma-separated CSS selectors masked in replay screenshots
   --quiet                Print only summary verdict and counts
   -h, --help             Show this help message
 `);
@@ -202,6 +209,7 @@ async function main(): Promise<void> {
         rootSelector: opts.selector,
         sanitizeMode: 'strip',
         captureEvidence: Boolean(opts.replayPath || opts.replayJsonPath),
+        maskSelectors: opts.maskSelectors,
       });
 
       const { scan, sanitized } = await guard.scan();

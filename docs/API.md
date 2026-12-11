@@ -44,8 +44,8 @@ Format sanitized observations into Anthropic `tool_result` or OpenAI `computer_c
 ### `toSarifReport(scan, targetUri?)` / `toForensicJson(scan, sanitized, targetUri?)` / `toHtmlAuditReport(entries)`
 Export scan findings as SARIF v2.1.0, structured forensic JSON, or a standalone HTML audit report.
 
-### `toReplayBundleJson(steps)` / `toReplayHtmlReport(steps)`
-Serialize per-step `ReplayStep` evidence (viewport PNG screenshot or spatial evidence snapshot, findings, DOM diff, and `elementsFromPoint` stack) into a JSON bundle or an interactive standalone HTML replay viewer.
+### `toReplayBundleJson(steps)` / `toReplayHtmlReport(steps)` / `reevaluateReplayStep(step, thresholds)`
+Serialize per-step `ReplayStep` evidence (viewport PNG screenshot or spatial snapshot, overlaid bounding boxes and `(x, y)` click crosshair, findings, DOM diff, and `elementsFromPoint` stack) into a JSON bundle or interactive standalone HTML replay viewer, or simulate What-If policy threshold changes on recorded steps.
 
 ## `@cuashield/playwright-guard`
 
@@ -56,13 +56,13 @@ Wraps a Playwright `Page` and returns a `ProtectedBrowserAgent`:
 - `raycast(x, y, expectedSelector?)`: checks pointer target at `(x, y)`
 - `mouse.click(x, y, options?)`: runs `raycast`, blocks exploits with `CuaShieldBlockedError`, enforces `onHitlConfirm` on `REQUIRE_HITL`, and otherwise calls `page.mouse.click`
 - `clickTarget(selector, options?)`: computes element center and executes guarded click
-- `getReplayTrace()` / `exportReplayBundle()` / `exportReplayHtml()`: retrieve or export step-level evidence with viewport screenshots (`captureEvidence: true` by default)
+- `getReplayTrace()` / `exportReplayBundle()` / `exportReplayHtml()`: retrieve or export step-level evidence with viewport screenshots (`captureEvidence: true` by default; `maskSelectors` redacts PII/secrets before screenshot capture)
 - `exportSarif()` / `exportForensicJson()` / `getAuditLog()`
 
 ## `cuashield` CLI
 
 ```bash
-cuashield scan https://example.com --preset strict --sarif report.sarif --json forensic.json --html audit.html --replay replay.html
+cuashield scan https://example.com --preset strict --sarif report.sarif --json forensic.json --html audit.html --replay replay.html --mask ".account-balance,input[type=password]"
 cuashield audit --urls targets.txt --html batch-report.html --min-contrast 1.5 --min-opacity 0.10
 ```
 

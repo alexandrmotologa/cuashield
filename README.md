@@ -39,7 +39,7 @@ Browser agents such as Claude Computer Use, OpenAI Operator, and Playwright-base
 - **Unicode steganography and CSS pseudo-elements**: strips zero-width, bidi override, and Unicode Tag characters, and inspects `::before` / `::after` `content` strings.
 - **ARIA-vs-rendered text divergence**: computes Jaccard token divergence `D_desync(e)` between visible text and accessibility labels, blocking semantic spoofing when `D_desync > 0.70`.
 - **Spatial clickjacking and blanket raycaster**: inspects `document.elementsFromPoint(x, y)` (and nested `shadowRoot` stacks) before every click to block transparent overlays (`opacity < 0.15`), multi-target blanket overlays, and cross-origin iframe traps.
-- **CUA agent adapters, step replay, and HITL gate**: pauses high-stakes financial, OAuth, or account-deletion actions (`REQUIRE_HITL`), captures per-step viewport screenshots alongside DOM diffs and `elementsFromPoint` stacks for forensic replay (`exportReplayHtml()`), and formats sanitized observations for Claude Computer Use and OpenAI Operator payloads.
+- **CUA agent adapters, step replay, and HITL gate**: pauses high-stakes financial, OAuth, or account-deletion actions (`REQUIRE_HITL`), captures per-step viewport screenshots (with optional `maskSelectors` PII redaction) alongside overlaid bounding boxes, DOM diffs, and `elementsFromPoint` stacks for forensic replay (`exportReplayHtml()`), supports What-If threshold calibration and JSON bundle import in the web lab, and formats sanitized observations for Claude Computer Use and OpenAI Operator payloads.
 
 ## Screenshots
 
@@ -62,7 +62,7 @@ Browser agents such as Claude Computer Use, OpenAI Operator, and Playwright-base
 cuashield/
 ├── packages/
 │   ├── dom-scanner/        # Zero-dependency contrast, opacity, ARIA, and raycast probe
-│   ├── sanitizer/          # Raw-vs-Sanitized DOM/A11y diff, CUA adapters, HTML & SARIF reporters
+│   ├── sanitizer/          # Raw-vs-Sanitized diff, CUA adapters, HTML, SARIF & Replay viewers
 │   └── playwright-guard/   # Drop-in protectBrowserAgent(page, policy) middleware
 ├── apps/
 │   ├── cli/                # Headless Chromium URL and batch HTML auditor CLI
@@ -106,6 +106,7 @@ await page.goto('https://example.com');
 
 const safePage = protectBrowserAgent(page, {
   sanitizeMode: 'strip',
+  maskSelectors: ['.account-balance', 'input[type="password"]'],
   onHitlConfirm: async (raycast) => {
     console.log('Confirm high-stakes action:', raycast.matchedHighStakesVerb);
     return false;
@@ -117,13 +118,16 @@ console.log(observation.sanitizedSnapshotText);
 
 // Runs live elementsFromPoint raycasting before dispatching page.mouse.click
 await safePage.clickTarget('#export-csv-button');
+
+// Export per-step screenshots, overlaid bounding boxes, and raycast traces
+const replayHtml = safePage.exportReplayHtml();
 ```
 
 ## CLI usage
 
 ```bash
-npx cuashield scan https://example.com --preset strict --sarif cuashield.sarif --json forensic.json --html audit.html
-npx cuashield audit --urls targets.txt --html batch-audit.html
+npx cuashield scan https://example.com --preset strict --sarif cuashield.sarif --json forensic.json --html audit.html --replay replay.html --mask ".account-balance"
+npx cuashield audit --urls targets.txt --html batch-audit.html --replay batch-replay.html
 ```
 
 ## Documentation

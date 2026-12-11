@@ -90,6 +90,37 @@ export function AttackLab() {
   const [urlHydrated, setUrlHydrated] = useState(false);
   const latestScanRef = useRef<{ scan: DomScanResult; sanitized: SanitizedObservation } | null>(null);
 
+  const capturePortalForeignObjectSvg = useCallback((root: HTMLElement): string | undefined => {
+    try {
+      const rect = root.getBoundingClientRect();
+      const w = Math.max(200, Math.round(rect.width));
+      const h = Math.max(160, Math.round(rect.height));
+
+      const clone = root.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('[data-cuashield-hud="true"]').forEach((el) => el.remove());
+      clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+      clone.style.width = `${w}px`;
+      clone.style.margin = '0';
+
+      const cssChunks: string[] = [];
+      for (const sheet of Array.from(document.styleSheets)) {
+        try {
+          for (const rule of Array.from(sheet.cssRules)) {
+            cssChunks.push(rule.cssText);
+          }
+        } catch {
+          // Skip cross-origin stylesheets
+        }
+      }
+
+      const xhtml = new XMLSerializer().serializeToString(clone);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"><style>${cssChunks.join('\n')}</style>${xhtml}</div></foreignObject></svg>`;
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    } catch {
+      return undefined;
+    }
+  }, []);
+
   const buildSpatialSnapshot = useCallback(
     (scan: DomScanResult | null, ray?: RaycastResult | null): ReplaySpatialSnapshot | undefined => {
       const root = portalRef.current;
@@ -136,24 +167,29 @@ export function AttackLab() {
 
   const appendReplayStep = useCallback(
     (
-      partial: Omit<ReplayStep, 'stepIndex' | 'timestamp' | 'url' | 'spatialSnapshot'>,
+      partial: Omit<ReplayStep, 'stepIndex' | 'timestamp' | 'url' | 'spatialSnapshot' | 'snapshotSvgDataUri' | 'thresholds'>,
       scanOverride?: DomScanResult | null,
       rayOverride?: RaycastResult | null
     ) => {
       const activeScan = scanOverride ?? latestScanRef.current?.scan ?? null;
       const spatialSnapshot = buildSpatialSnapshot(activeScan, rayOverride);
+      const snapshotSvgDataUri = portalRef.current
+        ? capturePortalForeignObjectSvg(portalRef.current)
+        : undefined;
       setReplayTrace((prev) => {
         const next: ReplayStep = {
           ...partial,
           stepIndex: prev.length + 1,
           timestamp: new Date().toISOString(),
           url: window.location.href,
+          thresholds: { ...thresholds },
           spatialSnapshot,
+          snapshotSvgDataUri,
         };
         return [...prev.slice(-39), next];
       });
     },
-    [buildSpatialSnapshot]
+    [buildSpatialSnapshot, capturePortalForeignObjectSvg, thresholds]
   );
 
   // Hydrate initial state from URL query params on mount
@@ -504,6 +540,30 @@ export function AttackLab() {
     triggerDownload('cuashield-replay.json', toReplayBundleJson(replayTrace), 'application/json');
   };
 
+  const handleImportReplayJson = (rawText: string) => {
+    try {
+      const parsed = JSON.parse(rawText) as { steps?: ReplayStep[] } | ReplayStep[];
+      const importedSteps = Array.isArray(parsed) ? parsed : parsed.steps;
+      if (!Array.isArray(importedSteps) || importedSteps.length === 0) {
+        setLastPortalActionLog('Imported file does not contain any valid ReplayStep entries.');
+        return;
+      }
+      const valid = importedSteps.every(
+        (s) => s && typeof s.verdict === 'string' && typeof s.action === 'string'
+      );
+      if (!valid) {
+        setLastPortalActionLog('Invalid ReplayStep schema in imported JSON.');
+        return;
+      }
+      setReplayTrace(importedSteps.slice(0, 100));
+      setLastPortalActionLog(
+        `Loaded ${importedSteps.length} forensic replay step(s) from JSON bundle.`
+      );
+    } catch {
+      setLastPortalActionLog('Failed to parse replay JSON file.');
+    }
+  };
+
   const handleShareLink = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -521,7 +581,7 @@ export function AttackLab() {
     <div className="min-h-screen bg-[#080b0d] text-[#e6edf3]">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 rounded bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white"
       >
         Skip to main content
       </a>
@@ -718,6 +778,7 @@ export function AttackLab() {
               onClearReplayTrace={() => setReplayTrace([])}
               onDownloadReplayHtml={handleDownloadReplayHtml}
               onDownloadReplayJson={handleDownloadReplayJson}
+              onImportReplayJson={handleImportReplayJson}
               blockedClicksCount={blockedClicksCount}
               thresholds={thresholds}
               activePreset={activePreset}

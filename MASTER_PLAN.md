@@ -195,10 +195,15 @@ B:\workgit\cuashield\
 
 ## 9. Added Enhancements & Extended Architecture
 
-Beyond the core specification above, the implementation includes five additional engineering capabilities integrated directly into the packages and interactive lab:
+Beyond the core specification above, the implementation includes ten additional engineering capabilities integrated directly into the packages, CLI, and interactive lab:
 
 1. **Unicode Steganography & Bidi Override Detection (`UNICODE_STEALTH`)**: Scans DOM text and ARIA attributes for zero-width characters (`U+200B`–`U+200D`, `U+FEFF`), right-to-left overrides (`U+202E`), and Unicode Tag blocks (`U+E0000`–`U+E007F`), flagging and stripping them during sanitization.
 2. **CSS Pseudo-Element & Hidden Attribute Inspection**: Evaluates computed `::before` and `::after` `content` values alongside `title`, `aria-description`, and `aria-describedby` targets so attackers cannot bypass visible text checks via generated CSS content.
-3. **Interactive Raycast Crosshair & Stack Inspector**: Allows clicking or targeting any `(x, y)` coordinate in the Vercel lab to inspect the full `document.elementsFromPoint(x, y)` stack, effective opacity chain, pointer-event capture target, and action verdict (`ALLOW`, `SANITIZE`, `REQUIRE_HITL`, `BLOCK_EXPLOIT`).
-4. **Live Policy Threshold Tuning**: Exposes adjustable `minContrastRatio`, `minEffectiveOpacity`, `minFontSizePx`, `maxAriaDesync`, and `strictHitl` controls directly in the web lab so security engineers can test threshold sensitivity in real time against the live DOM.
-5. **SARIF v2.1.0 & Forensic JSON Export**: Generates standards-compliant SARIF 2.1.0 reports from both the `cuashield` CLI and the browser-based Vercel lab for direct integration into CI/CD and GitHub Code Scanning.
+3. **Shadow DOM, SVG Fill, Transform & Blanket Overlay Detection**: Recursively traverses open `shadowRoot` trees (including `shadowRoot.elementsFromPoint`), evaluates `filter: opacity()`, `transform: scale(0)`, and SVG `<text>` fills, and flags low-opacity blanket overlays covering multiple interactive controls (`BLANKET_OVERLAY_TRAP`).
+4. **Interactive Raycast Crosshair & Pick Mode**: Allows clicking or targeting any `(x, y)` coordinate in the Vercel lab to inspect the full `document.elementsFromPoint(x, y)` stack, effective opacity chain, pointer-event capture target, and action verdict (`ALLOW`, `SANITIZE`, `REQUIRE_HITL`, `BLOCK_EXPLOIT`).
+5. **Policy Presets, Live Threshold Tuning & URL Sync**: Exposes `STRICT_BANKING`, `BALANCED_SAAS`, and `AUDIT_ONLY` presets alongside adjustable sliders and shareable URL query state.
+6. **Custom Exploit Lab & 4-Step CUA Task Auto-Replay**: Allows injecting custom CSS/opacity/ARIA payloads into the target portal and replaying a 4-step automated agent workflow end-to-end.
+7. **Claude CUA & OpenAI Operator Formatters**: Exports sanitized observations in Anthropic `tool_result` (`formatForClaudeComputerUse`) and OpenAI `computer_call_output` (`formatForOpenAICua`) shapes.
+8. **SARIF v2.1.0, Forensic JSON & Batch HTML Audit Reports**: Generates standards-compliant SARIF 2.1.0, JSON, and standalone HTML reports from both the `cuashield` CLI (single or `--urls` batch) and the web lab.
+9. **Forensic Step Replay & PNG Evidence Overlay**: Captures per-step viewport PNG screenshots (with optional `maskSelectors` PII redaction in Playwright/CLI) or `<foreignObject>` snapshots in the browser lab alongside overlaid bounding boxes, `(x, y)` click crosshairs, DOM diffs, and raycast stacks (`exportReplayHtml()`, `Import Replay JSON`).
+10. **What-If Policy Calibration**: Re-evaluates recorded findings on any replay step (`reevaluateReplayStep`) under adjusted thresholds so teams can tune rules directly from captured agent failures.

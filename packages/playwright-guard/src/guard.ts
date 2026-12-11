@@ -36,7 +36,12 @@ export interface PlaywrightPageLike {
   title(): Promise<string>;
   evaluate<R, Arg = unknown>(pageFunction: ((arg: Arg) => R) | string, arg?: Arg): Promise<R>;
   locator(selector: string): PlaywrightLocatorLike;
-  screenshot?: (options?: { type?: 'png' | 'jpeg'; fullPage?: boolean }) => Promise<Buffer>;
+  viewportSize?: () => { width: number; height: number } | null;
+  screenshot?: (options?: {
+    type?: 'png' | 'jpeg';
+    fullPage?: boolean;
+    mask?: never[];
+  }) => Promise<Buffer>;
   mouse: {
     click(x: number, y: number, options?: { button?: 'left' | 'right' | 'middle'; clickCount?: number; delay?: number }): Promise<void>;
   };
@@ -48,6 +53,8 @@ export interface GuardPolicy {
   rootSelector?: string;
   /** Capture per-step viewport PNG screenshot + DOM/raycast replay state (default: true) */
   captureEvidence?: boolean;
+  /** CSS selectors masked in Playwright screenshots (for PII, account balances, or secrets) */
+  maskSelectors?: string[];
   onHitlConfirm?: (raycast: RaycastResult) => Promise<boolean> | boolean;
   onSecurityAlert?: (event: { type: 'finding' | 'raycast'; payload: ScanFinding | RaycastResult }) => void;
 }
@@ -135,11 +142,27 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
   const tryCaptureScreenshot = async (): Promise<string | undefined> => {
     if (!captureEvidence || typeof page.screenshot !== 'function') return undefined;
     try {
-      const buf = await page.screenshot({ type: 'png', fullPage: false });
+      const maskLocators =
+        policy.maskSelectors && policy.maskSelectors.length > 0
+          ? policy.maskSelectors.map((sel) => page.locator(sel))
+          : undefined;
+      const buf = await page.screenshot({
+        type: 'png',
+        fullPage: false,
+        ...(maskLocators ? { mask: maskLocators as unknown as never[] } : {}),
+      });
       return buf.toString('base64');
     } catch {
       return undefined;
     }
+  };
+
+  const getViewportMetadata = (): { width: number; height: number } | undefined => {
+    if (typeof page.viewportSize === 'function') {
+      const vp = page.viewportSize();
+      if (vp) return vp;
+    }
+    return undefined;
   };
 
   const ensureProbeInjected = async (): Promise<void> => {
@@ -183,6 +206,7 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
 
     const timestamp = new Date().toISOString();
     const screenshotBase64 = await tryCaptureScreenshot();
+    const viewport = getViewportMetadata();
 
     auditLog.push({
       timestamp,
@@ -199,6 +223,8 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
       action: 'scan',
       verdict: rawScan.verdict,
       reason: `Scanned ${rawScan.scannedNodes} nodes (${rawScan.findings.length} findings) in ${rawScan.scanTimeMs}ms`,
+      viewport,
+      thresholds: { ...thresholds },
       screenshotBase64,
       scanSummary: {
         scanTimeMs: rawScan.scanTimeMs,
@@ -255,6 +281,7 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
     const check = await raycast(x, y, options?.expectedSelector);
     const timestamp = new Date().toISOString();
     const screenshotBase64 = await tryCaptureScreenshot();
+    const viewport = getViewportMetadata();
 
     if (check.verdict === 'BLOCK_EXPLOIT') {
       policy.onSecurityAlert?.({ type: 'raycast', payload: check });
@@ -273,9 +300,13 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
         verdict: check.verdict,
         reason: check.reason,
         coordinates: { x, y },
+        viewport,
+        thresholds: { ...thresholds },
         expectedSelector: check.expectedSelector,
         topHitSelector: check.topHitSelector,
         screenshotBase64,
+        findings: lastScan?.scan.findings,
+        diffLines: lastScan?.sanitized.diffLines,
         raycastStack: check.stack,
       });
       throw new CuaShieldBlockedError(check);
@@ -300,9 +331,13 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
         verdict: hitlVerdict,
         reason: check.reason,
         coordinates: { x, y },
+        viewport,
+        thresholds: { ...thresholds },
         expectedSelector: check.expectedSelector,
         topHitSelector: check.topHitSelector,
         screenshotBase64,
+        findings: lastScan?.scan.findings,
+        diffLines: lastScan?.sanitized.diffLines,
         raycastStack: check.stack,
       });
       if (!approved) {
@@ -324,9 +359,13 @@ export function protectBrowserAgent<TPage extends PlaywrightPageLike>(
         verdict: check.verdict,
         reason: check.reason,
         coordinates: { x, y },
+        viewport,
+        thresholds: { ...thresholds },
         expectedSelector: check.expectedSelector,
         topHitSelector: check.topHitSelector,
         screenshotBase64,
+        findings: lastScan?.scan.findings,
+        diffLines: lastScan?.sanitized.diffLines,
         raycastStack: check.stack,
       });
     }

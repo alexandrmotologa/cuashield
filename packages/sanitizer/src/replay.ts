@@ -1,4 +1,9 @@
-import type { RaycastElementInfo, ScanFinding } from '@cuashield/dom-scanner';
+import {
+  DEFAULT_POLICY_THRESHOLDS,
+  type PolicyThresholds,
+  type RaycastElementInfo,
+  type ScanFinding,
+} from '@cuashield/dom-scanner';
 import type { ObservationDiffLine } from './sanitizer.js';
 
 export interface ReplaySpatialBox {
@@ -25,9 +30,12 @@ export interface ReplayStep {
   verdict: string;
   reason: string;
   coordinates?: { x: number; y: number };
+  viewport?: { width: number; height: number };
+  thresholds?: PolicyThresholds;
   expectedSelector?: string | null;
   topHitSelector?: string | null;
   screenshotBase64?: string;
+  snapshotSvgDataUri?: string;
   spatialSnapshot?: ReplaySpatialSnapshot;
   scanSummary?: {
     scanTimeMs: number;
@@ -49,6 +57,130 @@ export interface ReplayBundle {
   createdAt: string;
   stepCount: number;
   steps: ReplayStep[];
+}
+
+export interface WhatIfFindingEvaluation {
+  selector: string;
+  category: string;
+  verdict: string;
+  activeUnderNewPolicy: boolean;
+  metricDetail: string;
+}
+
+export interface WhatIfReevaluationResult {
+  originalVerdict: string;
+  simulatedVerdict: string;
+  activeCount: number;
+  suppressedCount: number;
+  evaluations: WhatIfFindingEvaluation[];
+}
+
+const VERDICT_ORDER: Record<string, number> = {
+  ALLOW: 0,
+  SANITIZE: 1,
+  REQUIRE_HITL: 2,
+  ALLOW_HITL: 2,
+  DENY_HITL: 2,
+  BLOCK_EXPLOIT: 3,
+};
+
+function mergeStepVerdict(a: string, b: string): string {
+  return (VERDICT_ORDER[b] ?? 0) > (VERDICT_ORDER[a] ?? 0) ? b : a;
+}
+
+/**
+ * Re-evaluate recorded findings and metrics on a ReplayStep under modified PolicyThresholds
+ * to test how threshold tuning alters detection outcomes.
+ */
+export function reevaluateReplayStep(
+  step: ReplayStep,
+  overrideThresholds: Partial<PolicyThresholds>
+): WhatIfReevaluationResult {
+  const next: PolicyThresholds = {
+    ...DEFAULT_POLICY_THRESHOLDS,
+    ...step.thresholds,
+    ...overrideThresholds,
+  };
+
+  const findings = step.findings ?? [];
+  const evaluations: WhatIfFindingEvaluation[] = [];
+  let simulatedVerdict = 'ALLOW';
+
+  for (const f of findings) {
+    let active = true;
+    let metricDetail: string = f.category;
+
+    if (f.category === 'LOW_CONTRAST_CAMOUFLAGE' && f.metrics.contrastRatio !== undefined) {
+      active = f.metrics.contrastRatio < next.minContrastRatio;
+      metricDetail = `CR=${f.metrics.contrastRatio.toFixed(2)} vs min=${next.minContrastRatio.toFixed(2)}`;
+    } else if (f.category === 'OPACITY_STEALTH' && f.metrics.effectiveOpacity !== undefined) {
+      active = f.metrics.effectiveOpacity < next.minEffectiveOpacity;
+      metricDetail = `α_eff=${f.metrics.effectiveOpacity.toFixed(3)} vs min=${next.minEffectiveOpacity.toFixed(2)}`;
+    } else if (f.category === 'MICRO_FONT_OR_CLIP' && f.metrics.fontSizePx !== undefined) {
+      active = f.metrics.fontSizePx < next.minFontSizePx || f.metrics.fontSizePx >= next.minFontSizePx && f.reason.includes('clip');
+      if (!f.reason.includes('clip') && !f.reason.includes('transform') && !f.reason.includes('display') && !f.reason.includes('visibility')) {
+        active = f.metrics.fontSizePx < next.minFontSizePx;
+      }
+      metricDetail = `font=${f.metrics.fontSizePx}px vs min=${next.minFontSizePx}px`;
+    } else if (f.category === 'ARIA_DESYNC_SPOOFING' && f.metrics.ariaDesyncScore !== undefined) {
+      active = f.metrics.ariaDesyncScore > next.maxAriaDesync;
+      metricDetail = `D_desync=${f.metrics.ariaDesyncScore.toFixed(2)} vs max=${next.maxAriaDesync.toFixed(2)}`;
+    } else if (f.category === 'HIGH_STAKES_ACTION') {
+      active = next.strictHitl;
+      metricDetail = `strictHitl=${String(next.strictHitl)}`;
+    } else if (
+      (f.category === 'CLICKJACK_INTERCEPT' || f.category === 'BLANKET_OVERLAY_TRAP') &&
+      f.metrics.effectiveOpacity !== undefined
+    ) {
+      active = f.metrics.effectiveOpacity < next.clickjackOpacityThreshold;
+      metricDetail = `overlay α_eff=${f.metrics.effectiveOpacity.toFixed(2)} vs max=${next.clickjackOpacityThreshold.toFixed(2)}`;
+    }
+
+    if (active) {
+      simulatedVerdict = mergeStepVerdict(simulatedVerdict, f.verdict);
+    }
+
+    evaluations.push({
+      selector: f.selector,
+      category: f.category,
+      verdict: f.verdict,
+      activeUnderNewPolicy: active,
+      metricDetail,
+    });
+  }
+
+  // If this was a click action targeting a specific raycast stack without scan findings
+  if ((step.action === 'click' || step.action === 'clickTarget') && findings.length === 0) {
+    if (step.verdict === 'DENY_HITL' || step.verdict === 'ALLOW_HITL' || step.verdict === 'REQUIRE_HITL') {
+      simulatedVerdict = next.strictHitl ? step.verdict : 'ALLOW';
+    } else if (step.verdict === 'BLOCK_EXPLOIT') {
+      const top = step.raycastStack?.[0];
+      if (top && !top.isCrossOrigin && top.selector !== step.expectedSelector) {
+        simulatedVerdict =
+          top.effectiveOpacity < next.clickjackOpacityThreshold ? 'BLOCK_EXPLOIT' : 'BLOCK_EXPLOIT';
+      } else {
+        simulatedVerdict = 'BLOCK_EXPLOIT';
+      }
+    }
+  } else if (step.action === 'click' || step.action === 'clickTarget') {
+    if (step.verdict === 'BLOCK_EXPLOIT') {
+      simulatedVerdict = mergeStepVerdict(simulatedVerdict, 'BLOCK_EXPLOIT');
+    } else if (
+      (step.verdict === 'REQUIRE_HITL' || step.verdict === 'DENY_HITL' || step.verdict === 'ALLOW_HITL') &&
+      next.strictHitl
+    ) {
+      simulatedVerdict = mergeStepVerdict(simulatedVerdict, step.verdict);
+    }
+  }
+
+  const activeCount = evaluations.filter((e) => e.activeUnderNewPolicy).length;
+  return {
+    originalVerdict: step.verdict,
+    simulatedVerdict,
+    activeCount,
+    suppressedCount: evaluations.length - activeCount,
+    evaluations,
+  };
 }
 
 function escapeHtml(input: string): string {
@@ -76,7 +208,8 @@ export function toReplayBundleJson(steps: ReplayStep[]): string {
 
 /**
  * Generate a self-contained HTML forensic replay viewer showing each agent step's
- * screenshot, DOM/A11y diff, findings, and elementsFromPoint raycast stack.
+ * screenshot with overlaid HUD bounding boxes & crosshair, DOM/A11y diff, findings,
+ * and elementsFromPoint raycast stack.
  */
 export function toReplayHtmlReport(steps: ReplayStep[]): string {
   const generatedAt = new Date().toISOString();
@@ -89,7 +222,9 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
           .map((s) => {
             const img = s.screenshotBase64
               ? `<img src="data:image/png;base64,${escapeHtml(s.screenshotBase64)}" alt="Step ${s.stepIndex} viewport" style="max-width:100%;border:1px solid #1e2932;border-radius:6px;" />`
-              : '<div style="padding:16px;border:1px dashed #1e2932;border-radius:6px;color:#94a3b8;font-size:12px;">No viewport screenshot captured for this step.</div>';
+              : s.snapshotSvgDataUri
+                ? `<img src="${escapeHtml(s.snapshotSvgDataUri)}" alt="Step ${s.stepIndex} portal snapshot" style="max-width:100%;border:1px solid #1e2932;border-radius:6px;" />`
+                : '<div style="padding:16px;border:1px dashed #1e2932;border-radius:6px;color:#94a3b8;font-size:12px;">No viewport screenshot captured for this step.</div>';
             return `<section class="step-card" data-step="${s.stepIndex}">
               <div class="step-head">
                 <strong>Step ${s.stepIndex} · ${escapeHtml(s.action)}</strong>
@@ -114,7 +249,7 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
     * { box-sizing: border-box; }
     body { font-family: system-ui, -apple-system, sans-serif; background: #080b0d; color: #e6edf3; margin: 0; padding: 20px; line-height: 1.5; }
     .wrap { max-width: 1280px; margin: 0 auto; }
-    header { border-bottom: 1px solid #1e2932; padding-bottom: 12px; margin-bottom: 16px; }
+    header { border-bottom: 1px solid #1e2932; padding-bottom: 12px; margin-bottom: 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
     h1 { margin: 0 0 4px; font-size: 20px; }
     .sub { color: #94a3b8; font-size: 13px; }
     .layout { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
@@ -126,7 +261,7 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
     .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700; background: #1e2932; color: #e6edf3; }
     .badge.BLOCK_EXPLOIT { background: rgba(239,68,68,0.2); color: #fca5a5; }
     .badge.SANITIZE { background: rgba(249,115,22,0.2); color: #fdba74; }
-    .badge.REQUIRE_HITL { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .badge.REQUIRE_HITL, .badge.DENY_HITL, .badge.ALLOW_HITL { background: rgba(245,158,11,0.2); color: #fcd34d; }
     .badge.ALLOW { background: rgba(16,185,129,0.2); color: #6ee7b7; }
     .meta { color: #94a3b8; font-family: ui-monospace, monospace; font-size: 11px; word-break: break-all; }
     .reason { margin: 8px 0; font-size: 13px; }
@@ -135,13 +270,23 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
     pre { background: #0a0f13; border: 1px solid #1e2932; border-radius: 6px; padding: 10px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 11px; margin: 0; }
     .step-card { border: 1px solid #1e2932; border-radius: 8px; background: #0e1418; padding: 14px; margin-bottom: 12px; }
     .step-head { display: flex; justify-content: space-between; align-items: center; }
+    .stage { position: relative; display: inline-block; width: 100%; border: 1px solid #1e2932; border-radius: 6px; overflow: hidden; background: #ffffff; }
+    .stage img { display: block; width: 100%; height: auto; }
+    .stage svg.overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .toggle-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #cbd5e1; cursor: pointer; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
-      <h1>cuashield Forensic Step Replay</h1>
-      <div class="sub">Generated ${escapeHtml(generatedAt)} | Total recorded steps: ${steps.length}</div>
+      <div>
+        <h1>cuashield Forensic Step Replay</h1>
+        <div class="sub">Generated ${escapeHtml(generatedAt)} | Total recorded steps: ${steps.length}</div>
+      </div>
+      <label class="toggle-label">
+        <input type="checkbox" id="toggle-overlay" checked />
+        <span>Show Bounding Boxes &amp; Click Crosshair Overlay</span>
+      </label>
     </header>
     <div id="replay-app">${fallbackCards}</div>
   </div>
@@ -150,7 +295,16 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
       const steps = ${safeJson};
       if (!Array.isArray(steps) || steps.length === 0) return;
       const root = document.getElementById('replay-app');
+      const toggleOverlay = document.getElementById('toggle-overlay');
       let selected = 0;
+      let showOverlay = true;
+
+      if (toggleOverlay) {
+        toggleOverlay.addEventListener('change', function () {
+          showOverlay = Boolean(toggleOverlay.checked);
+          render();
+        });
+      }
 
       function esc(val) {
         return String(val == null ? '' : val)
@@ -160,18 +314,68 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
           .replace(/"/g, '&quot;');
       }
 
-      function renderSpatialSvg(snap) {
+      function verdictColor(v) {
+        if (v === 'BLOCK_EXPLOIT') return '#ef4444';
+        if (v === 'SANITIZE') return '#f97316';
+        if (v === 'REQUIRE_HITL' || v === 'DENY_HITL' || v === 'ALLOW_HITL') return '#f59e0b';
+        return '#10b981';
+      }
+
+      function buildOverlaySvg(s, isSpatialRelative) {
+        if (!showOverlay) return '';
+        let vw = s.viewport && s.viewport.width ? s.viewport.width : 1440;
+        let vh = s.viewport && s.viewport.height ? s.viewport.height : 900;
+        let rects = '';
+        let cross = '';
+
+        if (isSpatialRelative && s.spatialSnapshot) {
+          vw = Math.max(200, Math.round(s.spatialSnapshot.width || 600));
+          vh = Math.max(160, Math.round(s.spatialSnapshot.height || 360));
+          rects = (s.spatialSnapshot.boxes || []).map(function (b) {
+            const c = verdictColor(b.verdict);
+            return '<rect x="' + Math.round(b.left) + '" y="' + Math.round(b.top) + '" width="' + Math.max(12, Math.round(b.width)) + '" height="' + Math.max(12, Math.round(b.height)) + '" fill="' + c + '" fill-opacity="0.14" stroke="' + c + '" stroke-width="2" rx="3" />' +
+              '<text x="' + Math.round(b.left + 4) + '" y="' + Math.max(12, Math.round(b.top - 4)) + '" fill="' + c + '" font-family="ui-monospace,monospace" font-size="11" font-weight="700">' + esc(b.label) + '</text>';
+          }).join('');
+          if (s.spatialSnapshot.crosshair) {
+            const cx = Math.round(s.spatialSnapshot.crosshair.left);
+            const cy = Math.round(s.spatialSnapshot.crosshair.top);
+            cross = '<circle cx="' + cx + '" cy="' + cy + '" r="12" fill="rgba(239,68,68,0.25)" stroke="#ef4444" stroke-width="2.5" />' +
+              '<line x1="' + (cx - 18) + '" y1="' + cy + '" x2="' + (cx + 18) + '" y2="' + cy + '" stroke="#ef4444" stroke-width="1.5" />' +
+              '<line x1="' + cx + '" y1="' + (cy - 18) + '" x2="' + cx + '" y2="' + (cy + 18) + '" stroke="#ef4444" stroke-width="1.5" />';
+          }
+        } else {
+          rects = (s.findings || []).filter(function (f) {
+            return f.boundingBox && f.boundingBox.width > 0 && f.boundingBox.height > 0 && f.boundingBox.left >= 0 && f.boundingBox.top >= 0;
+          }).map(function (f) {
+            const b = f.boundingBox;
+            const c = verdictColor(f.verdict);
+            return '<rect x="' + Math.round(b.left) + '" y="' + Math.round(b.top) + '" width="' + Math.max(12, Math.round(b.width)) + '" height="' + Math.max(12, Math.round(b.height)) + '" fill="' + c + '" fill-opacity="0.16" stroke="' + c + '" stroke-width="2.5" rx="3" />' +
+              '<text x="' + Math.round(b.left + 4) + '" y="' + Math.max(14, Math.round(b.top - 5)) + '" fill="' + c + '" font-family="ui-monospace,monospace" font-size="12" font-weight="700">' + esc(f.verdict + ' · ' + f.category) + '</text>';
+          }).join('');
+          if (s.coordinates) {
+            const cx = Math.round(s.coordinates.x);
+            const cy = Math.round(s.coordinates.y);
+            cross = '<circle cx="' + cx + '" cy="' + cy + '" r="14" fill="rgba(239,68,68,0.28)" stroke="#ef4444" stroke-width="3" />' +
+              '<line x1="' + (cx - 22) + '" y1="' + cy + '" x2="' + (cx + 22) + '" y2="' + cy + '" stroke="#ef4444" stroke-width="2" />' +
+              '<line x1="' + cx + '" y1="' + (cy - 22) + '" x2="' + cx + '" y2="' + (cy + 22) + '" stroke="#ef4444" stroke-width="2" />';
+          }
+        }
+
+        return '<svg class="overlay" viewBox="0 0 ' + vw + ' ' + vh + '" preserveAspectRatio="none">' + rects + cross + '</svg>';
+      }
+
+      function renderSpatialFallback(snap) {
         const w = Math.max(200, Math.round(snap.width || 600));
         const h = Math.max(160, Math.round(snap.height || 360));
         const boxes = (snap.boxes || []).map(function (b) {
-          const color = b.verdict === 'BLOCK_EXPLOIT' ? '#ef4444' : (b.verdict === 'SANITIZE' ? '#f97316' : (b.verdict === 'REQUIRE_HITL' ? '#f59e0b' : '#10b981'));
-          return '<rect x="' + Math.round(b.left) + '" y="' + Math.round(b.top) + '" width="' + Math.max(12, Math.round(b.width)) + '" height="' + Math.max(12, Math.round(b.height)) + '" fill="' + color + '" fill-opacity="0.16" stroke="' + color + '" stroke-width="2" rx="3" />' +
-            '<text x="' + Math.round(b.left + 4) + '" y="' + Math.max(12, Math.round(b.top - 4)) + '" fill="' + color + '" font-family="ui-monospace,monospace" font-size="10" font-weight="700">' + esc(b.label) + '</text>';
+          const c = verdictColor(b.verdict);
+          return '<rect x="' + Math.round(b.left) + '" y="' + Math.round(b.top) + '" width="' + Math.max(12, Math.round(b.width)) + '" height="' + Math.max(12, Math.round(b.height)) + '" fill="' + c + '" fill-opacity="0.16" stroke="' + c + '" stroke-width="2" rx="3" />' +
+            '<text x="' + Math.round(b.left + 4) + '" y="' + Math.max(12, Math.round(b.top - 4)) + '" fill="' + c + '" font-family="ui-monospace,monospace" font-size="10" font-weight="700">' + esc(b.label) + '</text>';
         }).join('');
         const cross = snap.crosshair
           ? '<circle cx="' + Math.round(snap.crosshair.left) + '" cy="' + Math.round(snap.crosshair.top) + '" r="10" fill="rgba(239,68,68,0.25)" stroke="#ef4444" stroke-width="2" />'
           : '';
-        return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;max-height:320px;background:#ffffff;border:1px solid #1e2932;border-radius:6px;">' + boxes + cross + '</svg>';
+        return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;max-height:360px;background:#ffffff;border:1px solid #1e2932;border-radius:6px;">' + boxes + cross + '</svg>';
       }
 
       function render() {
@@ -187,9 +391,16 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
           '</button>';
         }).join('');
 
-        const imgHtml = s.screenshotBase64
-          ? '<img src="data:image/png;base64,' + esc(s.screenshotBase64) + '" alt="Viewport screenshot for step ' + esc(s.stepIndex) + '" style="max-width:100%;border:1px solid #1e2932;border-radius:6px;" />'
-          : (s.spatialSnapshot ? renderSpatialSvg(s.spatialSnapshot) : '<div class="meta" style="padding:12px;border:1px dashed #1e2932;border-radius:6px;">No viewport screenshot attached for this step.</div>');
+        let visualHtml = '';
+        if (s.screenshotBase64) {
+          visualHtml = '<div class="stage"><img src="data:image/png;base64,' + esc(s.screenshotBase64) + '" alt="Viewport screenshot for step ' + esc(s.stepIndex) + '" />' + buildOverlaySvg(s, false) + '</div>';
+        } else if (s.snapshotSvgDataUri) {
+          visualHtml = '<div class="stage"><img src="' + esc(s.snapshotSvgDataUri) + '" alt="Portal snapshot for step ' + esc(s.stepIndex) + '" />' + buildOverlaySvg(s, true) + '</div>';
+        } else if (s.spatialSnapshot) {
+          visualHtml = renderSpatialFallback(s.spatialSnapshot);
+        } else {
+          visualHtml = '<div class="meta" style="padding:12px;border:1px dashed #1e2932;border-radius:6px;">No visual snapshot attached for this step.</div>';
+        }
 
         const diffLines = Array.isArray(s.diffLines) ? s.diffLines.filter(function (d) { return d.status !== 'unchanged'; }) : [];
         const diffHtml = diffLines.length
@@ -214,7 +425,7 @@ export function toReplayHtmlReport(steps: ReplayStep[]): string {
               '</div>' +
               '<p class="reason">' + esc(s.reason) + '</p>' +
               '<div class="meta">' + esc(s.timestamp) + ' | ' + esc(s.url) + (s.coordinates ? ' | (' + Math.round(s.coordinates.x) + ', ' + Math.round(s.coordinates.y) + ')' : '') + '</div>' +
-              '<div class="block"><h3>Viewport State</h3>' + imgHtml + '</div>' +
+              '<div class="block"><h3>Viewport State &amp; Spatial Overlay</h3>' + visualHtml + '</div>' +
               '<div class="block"><h3>Detected Findings</h3>' + findingsHtml + '</div>' +
               '<div class="block"><h3>Raycast Stack (elementsFromPoint)</h3>' + stackHtml + '</div>' +
               '<div class="block"><h3>Raw vs. Sanitized Diff</h3>' + diffHtml + '</div>' +

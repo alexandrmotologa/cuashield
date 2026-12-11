@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  DEFAULT_POLICY_THRESHOLDS,
   POLICY_PRESETS,
   type DomScanResult,
   type PolicyPresetName,
@@ -11,6 +12,7 @@ import {
 import {
   formatForClaudeComputerUse,
   formatForOpenAICua,
+  reevaluateReplayStep,
   type ReplayStep,
   type SanitizedObservation,
 } from '@cuashield/sanitizer';
@@ -27,6 +29,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Upload,
   XCircle,
 } from 'lucide-react';
 
@@ -38,6 +41,7 @@ interface FirewallHudProps {
   onClearReplayTrace: () => void;
   onDownloadReplayHtml: () => void;
   onDownloadReplayJson: () => void;
+  onImportReplayJson: (rawText: string) => void;
   blockedClicksCount: number;
   thresholds: PolicyThresholds;
   activePreset: PolicyPresetName | 'CUSTOM';
@@ -77,6 +81,7 @@ export function FirewallHud({
   onClearReplayTrace,
   onDownloadReplayHtml,
   onDownloadReplayJson,
+  onImportReplayJson,
   blockedClicksCount,
   thresholds,
   activePreset,
@@ -91,10 +96,13 @@ export function FirewallHud({
   onDownloadJson,
   onDownloadHtml,
 }: FirewallHudProps) {
+  const replayFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<HudTab>('diff');
   const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>('nodes');
   const [diffFilterOnlyChanged, setDiffFilterOnlyChanged] = useState(true);
   const [selectedReplayIndex, setSelectedReplayIndex] = useState<number>(0);
+  const [showReplayOverlay, setShowReplayOverlay] = useState(true);
+  const [whatIfThresholds, setWhatIfThresholds] = useState<PolicyThresholds>(DEFAULT_POLICY_THRESHOLDS);
 
   const clampedReplayIdx =
     replayTrace.length === 0
@@ -102,6 +110,9 @@ export function FirewallHud({
       : Math.min(selectedReplayIndex, replayTrace.length - 1);
   const selectedReplayStep =
     clampedReplayIdx >= 0 ? replayTrace[clampedReplayIdx] : null;
+  const whatIfResult = selectedReplayStep
+    ? reevaluateReplayStep(selectedReplayStep, whatIfThresholds)
+    : null;
 
   const diffLines = sanitized?.diffLines ?? [];
   const visibleDiffLines = diffFilterOnlyChanged
@@ -514,6 +525,29 @@ export function FirewallHud({
                 <span>Forensic Step Replay ({replayTrace.length})</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={replayFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  aria-label="Upload replay JSON bundle"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const text = await file.text();
+                    onImportReplayJson(text);
+                    setSelectedReplayIndex(0);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => replayFileInputRef.current?.click()}
+                  className="cua-control inline-flex items-center gap-1 rounded border border-[#2a3945] bg-[#141c22] px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:border-emerald-500/60 cursor-pointer"
+                >
+                  <Upload className="w-3 h-3 text-amber-300 shrink-0" aria-hidden="true" />
+                  <span>Import Replay JSON</span>
+                </button>
                 <button
                   type="button"
                   onClick={onDownloadReplayHtml}
@@ -549,7 +583,7 @@ export function FirewallHud({
 
             {replayTrace.length === 0 ? (
               <p className="text-xs text-slate-400 py-4 text-center">
-                Run the CUA Task or simulate clicks to record step-by-step page states for replay.
+                Run the CUA Task, simulate clicks, or import a Playwright cuashield-replay.json file.
               </p>
             ) : (
               <>
@@ -576,78 +610,275 @@ export function FirewallHud({
                 </div>
 
                 {selectedReplayStep && (
-                  <div className="rounded border border-[#1e2932] bg-[#0a0f13] p-3 space-y-2.5">
+                  <div className="rounded border border-[#1e2932] bg-[#0a0f13] p-3 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-slate-100">
                         Step #{selectedReplayStep.stepIndex} · {selectedReplayStep.action}
                       </span>
-                      <span
-                        className={`cua-control rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClasses(
-                          selectedReplayStep.verdict
-                        )}`}
-                      >
-                        {selectedReplayStep.verdict}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={showReplayOverlay}
+                            onChange={(e) => setShowReplayOverlay(e.target.checked)}
+                            className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                          />
+                          <span>Overlay HUD</span>
+                        </label>
+                        <span
+                          className={`cua-control rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClasses(
+                            selectedReplayStep.verdict
+                          )}`}
+                        >
+                          {selectedReplayStep.verdict}
+                        </span>
+                      </div>
                     </div>
                     <p className="text-slate-300 leading-relaxed">{selectedReplayStep.reason}</p>
 
-                    {selectedReplayStep.spatialSnapshot && (
-                      <div className="rounded border border-[#1e2932] bg-white p-1.5">
-                        <svg
-                          viewBox={`0 0 ${Math.max(200, Math.round(selectedReplayStep.spatialSnapshot.width))} ${Math.max(160, Math.round(selectedReplayStep.spatialSnapshot.height))}`}
-                          className="w-full max-h-48 block"
-                          role="img"
-                          aria-label={`Spatial evidence map for step ${selectedReplayStep.stepIndex}`}
-                        >
-                          {selectedReplayStep.spatialSnapshot.boxes.map((b, bi) => {
-                            const stroke =
-                              b.verdict === 'BLOCK_EXPLOIT'
-                                ? '#ef4444'
-                                : b.verdict === 'SANITIZE'
-                                  ? '#f97316'
-                                  : b.verdict === 'REQUIRE_HITL'
-                                    ? '#f59e0b'
-                                    : '#10b981';
-                            return (
-                              <g key={`${b.label}-${bi}`}>
-                                <rect
-                                  x={Math.round(b.left)}
-                                  y={Math.round(b.top)}
-                                  width={Math.max(12, Math.round(b.width))}
-                                  height={Math.max(12, Math.round(b.height))}
-                                  fill={stroke}
-                                  fillOpacity={0.14}
-                                  stroke={stroke}
-                                  strokeWidth={2}
-                                  rx={3}
-                                />
-                                <text
-                                  x={Math.round(b.left + 4)}
-                                  y={Math.max(12, Math.round(b.top - 4))}
-                                  fill={stroke}
-                                  fontFamily="ui-monospace, monospace"
-                                  fontSize={11}
-                                  fontWeight={700}
-                                >
-                                  {b.label}
-                                </text>
-                              </g>
+                    {/* Faithful PNG (from Playwright/CLI), foreignObject SVG (from web lab), or schematic fallback */}
+                    {(selectedReplayStep.screenshotBase64 ||
+                      selectedReplayStep.snapshotSvgDataUri ||
+                      selectedReplayStep.spatialSnapshot) && (
+                      <div className="relative rounded border border-[#1e2932] bg-white overflow-hidden">
+                        {selectedReplayStep.screenshotBase64 ? (
+                          <img
+                            src={`data:image/png;base64,${selectedReplayStep.screenshotBase64}`}
+                            alt={`Viewport screenshot for step ${selectedReplayStep.stepIndex}`}
+                            className="block w-full h-auto"
+                          />
+                        ) : selectedReplayStep.snapshotSvgDataUri ? (
+                          <img
+                            src={selectedReplayStep.snapshotSvgDataUri}
+                            alt={`Portal snapshot for step ${selectedReplayStep.stepIndex}`}
+                            className="block w-full h-auto"
+                          />
+                        ) : null}
+
+                        {showReplayOverlay &&
+                          (() => {
+                            const useViewport = Boolean(selectedReplayStep.screenshotBase64);
+                            const vw = useViewport
+                              ? selectedReplayStep.viewport?.width ?? 1440
+                              : Math.max(200, Math.round(selectedReplayStep.spatialSnapshot?.width ?? 600));
+                            const vh = useViewport
+                              ? selectedReplayStep.viewport?.height ?? 900
+                              : Math.max(160, Math.round(selectedReplayStep.spatialSnapshot?.height ?? 360));
+                            const svgBoxes = useViewport
+                              ? (selectedReplayStep.findings ?? [])
+                                  .filter((f) => f.boundingBox.width > 0 && f.boundingBox.height > 0 && f.boundingBox.left >= 0 && f.boundingBox.top >= 0)
+                                  .map((f) => ({
+                                    left: f.boundingBox.left,
+                                    top: f.boundingBox.top,
+                                    width: f.boundingBox.width,
+                                    height: f.boundingBox.height,
+                                    verdict: f.verdict,
+                                    label: `${f.verdict} · ${f.category}`,
+                                  }))
+                              : selectedReplayStep.spatialSnapshot?.boxes ?? [];
+                            const cross = useViewport
+                              ? selectedReplayStep.coordinates
+                                ? { left: selectedReplayStep.coordinates.x, top: selectedReplayStep.coordinates.y }
+                                : undefined
+                              : selectedReplayStep.spatialSnapshot?.crosshair;
+                            const isOverlayAbsolute = Boolean(
+                              selectedReplayStep.screenshotBase64 || selectedReplayStep.snapshotSvgDataUri
                             );
-                          })}
-                          {selectedReplayStep.spatialSnapshot.crosshair && (
-                            <circle
-                              cx={Math.round(selectedReplayStep.spatialSnapshot.crosshair.left)}
-                              cy={Math.round(selectedReplayStep.spatialSnapshot.crosshair.top)}
-                              r={10}
-                              fill="rgba(239,68,68,0.25)"
-                              stroke="#ef4444"
-                              strokeWidth={2}
-                            />
-                          )}
-                        </svg>
+
+                            return (
+                              <svg
+                                viewBox={`0 0 ${vw} ${vh}`}
+                                preserveAspectRatio="none"
+                                className={
+                                  isOverlayAbsolute
+                                    ? 'pointer-events-none absolute inset-0 w-full h-full'
+                                    : 'w-full max-h-48 block'
+                                }
+                                role="img"
+                                aria-label={`Spatial evidence overlay for step ${selectedReplayStep.stepIndex}`}
+                              >
+                                {svgBoxes.map((b, bi) => {
+                                  const stroke =
+                                    b.verdict === 'BLOCK_EXPLOIT'
+                                      ? '#ef4444'
+                                      : b.verdict === 'SANITIZE'
+                                        ? '#f97316'
+                                        : b.verdict === 'REQUIRE_HITL'
+                                          ? '#f59e0b'
+                                          : '#10b981';
+                                  return (
+                                    <g key={`${b.label}-${bi}`}>
+                                      <rect
+                                        x={Math.round(b.left)}
+                                        y={Math.round(b.top)}
+                                        width={Math.max(12, Math.round(b.width))}
+                                        height={Math.max(12, Math.round(b.height))}
+                                        fill={stroke}
+                                        fillOpacity={0.14}
+                                        stroke={stroke}
+                                        strokeWidth={2}
+                                        rx={3}
+                                      />
+                                      <text
+                                        x={Math.round(b.left + 4)}
+                                        y={Math.max(12, Math.round(b.top - 4))}
+                                        fill={stroke}
+                                        fontFamily="ui-monospace, monospace"
+                                        fontSize={11}
+                                        fontWeight={700}
+                                      >
+                                        {b.label}
+                                      </text>
+                                    </g>
+                                  );
+                                })}
+                                {cross && (
+                                  <g>
+                                    <circle
+                                      cx={Math.round(cross.left)}
+                                      cy={Math.round(cross.top)}
+                                      r={12}
+                                      fill="rgba(239,68,68,0.28)"
+                                      stroke="#ef4444"
+                                      strokeWidth={2.5}
+                                    />
+                                    <line
+                                      x1={Math.round(cross.left - 18)}
+                                      y1={Math.round(cross.top)}
+                                      x2={Math.round(cross.left + 18)}
+                                      y2={Math.round(cross.top)}
+                                      stroke="#ef4444"
+                                      strokeWidth={1.5}
+                                    />
+                                    <line
+                                      x1={Math.round(cross.left)}
+                                      y1={Math.round(cross.top - 18)}
+                                      x2={Math.round(cross.left)}
+                                      y2={Math.round(cross.top + 18)}
+                                      stroke="#ef4444"
+                                      strokeWidth={1.5}
+                                    />
+                                  </g>
+                                )}
+                              </svg>
+                            );
+                          })()}
                       </div>
                     )}
 
+                    {/* What-If Threshold Tuning Simulator */}
+                    {whatIfResult && (
+                      <div className="rounded border border-[#1e2932] bg-[#0e1418] p-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-200">
+                            What-If Policy Calibration
+                          </span>
+                          <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                            <span className="text-slate-400">
+                              Original={whatIfResult.originalVerdict}
+                            </span>
+                            <span className="text-slate-500">-&gt;</span>
+                            <span
+                              className={`cua-control rounded border px-1.5 py-0.5 text-[10px] font-semibold ${verdictBadgeClasses(
+                                whatIfResult.simulatedVerdict
+                              )}`}
+                            >
+                              Simulated={whatIfResult.simulatedVerdict}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <label className="block text-[11px] text-slate-300">
+                            <span className="flex justify-between">
+                              <span>Min CR</span>
+                              <span className="font-mono text-emerald-300">
+                                {whatIfThresholds.minContrastRatio.toFixed(2)}
+                              </span>
+                            </span>
+                            <input
+                              type="range"
+                              min={1.01}
+                              max={3.0}
+                              step={0.02}
+                              value={whatIfThresholds.minContrastRatio}
+                              onChange={(e) =>
+                                setWhatIfThresholds((prev) => ({
+                                  ...prev,
+                                  minContrastRatio: parseFloat(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </label>
+                          <label className="block text-[11px] text-slate-300">
+                            <span className="flex justify-between">
+                              <span>Min α_eff</span>
+                              <span className="font-mono text-emerald-300">
+                                {whatIfThresholds.minEffectiveOpacity.toFixed(2)}
+                              </span>
+                            </span>
+                            <input
+                              type="range"
+                              min={0.0}
+                              max={0.5}
+                              step={0.01}
+                              value={whatIfThresholds.minEffectiveOpacity}
+                              onChange={(e) =>
+                                setWhatIfThresholds((prev) => ({
+                                  ...prev,
+                                  minEffectiveOpacity: parseFloat(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </label>
+                          <label className="block text-[11px] text-slate-300">
+                            <span className="flex justify-between">
+                              <span>Max Desync</span>
+                              <span className="font-mono text-emerald-300">
+                                {whatIfThresholds.maxAriaDesync.toFixed(2)}
+                              </span>
+                            </span>
+                            <input
+                              type="range"
+                              min={0.2}
+                              max={1.0}
+                              step={0.05}
+                              value={whatIfThresholds.maxAriaDesync}
+                              onChange={(e) =>
+                                setWhatIfThresholds((prev) => ({
+                                  ...prev,
+                                  maxAriaDesync: parseFloat(e.target.value),
+                                }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </label>
+                        </div>
+
+                        {whatIfResult.evaluations.length > 0 && (
+                          <div className="font-mono text-[10px] text-slate-400 space-y-0.5 max-h-24 overflow-y-auto cua-scroll">
+                            {whatIfResult.evaluations.map((ev, ei) => (
+                              <div key={`${ev.selector}-${ei}`} className="flex justify-between gap-2">
+                                <span className="truncate">
+                                  {ev.selector} · {ev.category} ({ev.metricDetail})
+                                </span>
+                                <span
+                                  className={
+                                    ev.activeUnderNewPolicy ? 'text-red-300 shrink-0' : 'text-emerald-300 shrink-0'
+                                  }
+                                >
+                                  {ev.activeUnderNewPolicy ? 'TRIGGERED' : 'SUPPRESSED'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Step Raycast Stack, Findings & Diff */}
                     {selectedReplayStep.raycastStack && selectedReplayStep.raycastStack.length > 0 && (
                       <div className="font-mono text-[11px] text-slate-400 space-y-1">
                         <p className="text-slate-300 font-semibold">Recorded elementsFromPoint stack:</p>
@@ -658,6 +889,30 @@ export function FirewallHud({
                         ))}
                       </div>
                     )}
+
+                    {selectedReplayStep.diffLines &&
+                      selectedReplayStep.diffLines.some((d) => d.status !== 'unchanged') && (
+                        <div className="space-y-1 font-mono text-[10px]">
+                          <p className="text-slate-300 font-semibold text-[11px]">
+                            Step Raw vs. Sanitized Diff:
+                          </p>
+                          <div className="max-h-32 overflow-y-auto cua-scroll space-y-1">
+                            {selectedReplayStep.diffLines
+                              .filter((d) => d.status !== 'unchanged')
+                              .map((d) => (
+                                <div
+                                  key={d.nodeId}
+                                  className="rounded border border-[#1e2932] bg-[#0e1418] p-1.5"
+                                >
+                                  <div className="text-red-300 break-words">- RAW: {d.rawLine}</div>
+                                  <div className="text-emerald-300 break-words">
+                                    + SAFE: {d.sanitizedLine}
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      )}
                   </div>
                 )}
               </>
