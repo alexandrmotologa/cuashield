@@ -163,7 +163,7 @@ Because `packages/dom-scanner` runs directly against real browser DOMs inside th
 ## 7. Directory Structure
 
 ```
-B:\workgit\cuashield\
+cuashield/
 ├── packages/
 │   ├── dom-scanner/                 # Contrast math, opacity walk, ARIA desync, hit-test raycaster
 │   ├── sanitizer/                   # Stealth text stripper & safe DOM/Accessibility serializer
